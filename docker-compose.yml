@@ -1,0 +1,41 @@
+# docker-compose.yml
+version: '3.8'
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://postgres:password@db:5432/aetis
+    depends_on:
+      - db
+    networks:
+      - aetis-net
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - aetis-net
+
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: aetis
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - aetis-net
+
+networks:
+  aetis-net:
+    driver: bridge
+
+volumes:
+  postgres_data:

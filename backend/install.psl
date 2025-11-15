@@ -1,0 +1,64 @@
+# install.ps1
+param(
+    [switch]$Clean
+)
+
+Write-Host "🚀 AETIS Backend Installer" -ForegroundColor Cyan
+Write-Host "=" * 50 -ForegroundColor Gray
+
+# Check Python
+try {
+    $pythonVersion = python --version
+    Write-Host "✅ $pythonVersion detected" -ForegroundColor Green
+} catch {
+    Write-Host "❌ Python not found!" -ForegroundColor Red
+    exit 1
+}
+
+# Create/Activate venv
+if (-not (Test-Path "venv")) {
+    Write-Host "📦 Creating virtual environment..." -ForegroundColor Yellow
+    python -m venv venv
+}
+
+Write-Host "🔌 Activating virtual environment..." -ForegroundColor Yellow
+.\venv\Scripts\Activate.ps1
+
+# Clean install if requested
+if ($Clean) {
+    Write-Host "🧹 Cleaning existing packages..." -ForegroundColor Yellow
+    pip freeze > temp.txt
+    pip uninstall -y -r temp.txt 2>$null
+    Remove-Item temp.txt -ErrorAction SilentlyContinue
+}
+
+# Upgrade pip
+Write-Host "⬆️  Upgrading pip..." -ForegroundColor Yellow
+python -m pip install --upgrade pip --quiet
+
+# Install requirements
+Write-Host "📥 Installing dependencies..." -ForegroundColor Yellow
+pip install -r requirements.txt
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "`n✅ Installation successful!" -ForegroundColor Green
+    
+    # Create directories
+    New-Item -ItemType Directory -Force -Path "uploads", "static" | Out-Null
+    Write-Host "✅ Created uploads & static directories" -ForegroundColor Green
+    
+    # Show next steps
+    Write-Host "`n" + ("=" * 50) -ForegroundColor Gray
+    Write-Host "🎉 Setup Complete!" -ForegroundColor Green
+    Write-Host "`nNext steps:" -ForegroundColor Cyan
+    Write-Host "  1. Make sure you're in the backend directory" -ForegroundColor White
+    Write-Host "  2. Run: " -NoNewline -ForegroundColor White
+    Write-Host "python -m uvicorn main:app --reload" -ForegroundColor Yellow
+    Write-Host "`nAPI will be available at: " -NoNewline -ForegroundColor White
+    Write-Host "http://localhost:8000" -ForegroundColor Green
+    Write-Host "API docs at: " -NoNewline -ForegroundColor White
+    Write-Host "http://localhost:8000/docs" -ForegroundColor Green
+} else {
+    Write-Host "`n❌ Installation failed!" -ForegroundColor Red
+    Write-Host "Check the error messages above" -ForegroundColor Yellow
+}

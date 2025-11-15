@@ -1,0 +1,2912 @@
+# from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+# from fastapi.responses import FileResponse, JSONResponse
+# import pandas as pd
+# import os
+# import shutil
+# from datetime import datetime, timedelta
+# import logging
+# from typing import List, Dict, Any
+# import math
+# import random
+
+# # CP-SAT
+# try:
+#     from ortools.sat.python import cp_model
+# except ImportError as e:
+#     raise ImportError("ortools not installed") from e
+
+# # PDF
+# from reportlab.lib.pagesizes import A4
+# from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+# from reportlab.lib import colors
+# from reportlab.lib.styles import getSampleStyleSheet
+# from reportlab.lib.units import inch
+
+# logging.basicConfig(level=logging.INFO)
+# logger = logging.getLogger(__name__)
+
+# router = APIRouter(prefix="/admin", tags=["Admin"])
+
+# UPLOAD_DIR = "/app/uploads"
+# STATIC_DIR = "/app/static"
+# os.makedirs(UPLOAD_DIR, exist_ok=True)
+# os.makedirs(STATIC_DIR, exist_ok=True)
+
+# DATA = {
+#     "students": pd.DataFrame(),
+#     "courses": pd.DataFrame(),
+#     "faculty": pd.DataFrame(),
+#     "halls": pd.DataFrame()
+# }
+
+# # Store generated schedules in memory (in production, use Redis or database)
+# GENERATED_SCHEDULES = {}
+
+# def validate_df(df: pd.DataFrame, required: list, name: str):
+#     df.columns = df.columns.str.strip()
+#     missing = [col for col in required if col not in df.columns]
+#     if missing:
+#         raise HTTPException(status_code=400, detail=f"{name}: Missing columns: {missing}")
+
+# # ── UPLOAD ENDPOINTS ─────────────────────────────────────
+# @router.post("/upload/students/")
+# async def upload_students(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"students_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Student_ID", "Name", "Registered_Course_Codes"], "Students")
+#         DATA["students"] = df
+#         return {"message": "Students uploaded", "rows": len(df)}
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/courses/")
+# async def upload_courses(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"courses_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Course_Code", "Enrolled_Student_Count"], "Courses")
+#         DATA["courses"] = df
+#         return {"message": "Courses uploaded", "rows": len(df)}
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/faculty/")
+# async def upload_faculty(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"faculty_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Faculty_ID"], "Faculty")
+#         DATA["faculty"] = df
+#         return {"message": "Faculty uploaded", "rows": len(df)}
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/halls/")
+# async def upload_halls(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"halls_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Hall_ID", "Capacity"], "Halls")
+#         DATA["halls"] = df
+#         return {"message": "Halls uploaded", "rows": len(df)}
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# # ── ENHANCED SEATING ARRANGEMENT LOGIC ──────────────────
+# def generate_seating_arrangement(hall_id: str, student_ids: List[str], hall_capacity: int) -> Dict[str, Any]:
+#     """
+#     Generate enhanced seating arrangement with improved layout and randomization.
+#     Pattern: 3 columns, dynamic rows, 2 students per row per column with proper spacing.
+#     """
+#     # Shuffle students for better distribution (can be seeded for consistency)
+#     shuffled_students = student_ids.copy()
+#     random.shuffle(shuffled_students)
+    
+#     # Calculate required rows (each row has 6 seats: 2 per column × 3 columns)
+#     total_seats_needed = len(shuffled_students)
+#     rows_needed = math.ceil(total_seats_needed / 6)
+    
+#     # Ensure we don't exceed hall capacity
+#     if total_seats_needed > hall_capacity:
+#         raise ValueError(f"Hall {hall_id} capacity {hall_capacity} insufficient for {total_seats_needed} students")
+    
+#     # Determine max rows based on typical classroom layout (max 12 rows for readability)
+#     max_rows = min(rows_needed, 12)
+    
+#     # Create enhanced seating arrangement
+#     seating = {
+#         "hall_id": hall_id,
+#         "total_students": total_seats_needed,
+#         "total_seats": hall_capacity,
+#         "utilization_percentage": round((total_seats_needed / hall_capacity) * 100, 1),
+#         "layout": {
+#             "columns": 3,
+#             "rows": max_rows,
+#             "seats_per_row": 6,
+#             "total_seats": max_rows * 6
+#         },
+#         "arrangement": {},
+#         "student_positions": {}  # Map student_id to their position
+#     }
+    
+#     # Generate seating following institutional pattern
+#     student_index = 0
+    
+#     for row in range(1, seating["layout"]["rows"] + 1):
+#         row_arrangement = {}
+        
+#         for col in range(1, 4):  # 3 columns: COL1, COL2, COL3
+#             col_name = f"COL{col}"
+#             left_seat = None
+#             right_seat = None
+            
+#             # Assign left seat (window side typically)
+#             if student_index < len(shuffled_students):
+#                 left_seat = shuffled_students[student_index]
+#                 seating["student_positions"][left_seat] = {
+#                     "row": row,
+#                     "column": col,
+#                     "position": "left",
+#                     "seat_number": f"R{row}C{col}L"
+#                 }
+#                 student_index += 1
+            
+#             # Assign right seat (aisle side typically)  
+#             if student_index < len(shuffled_students):
+#                 right_seat = shuffled_students[student_index]
+#                 seating["student_positions"][right_seat] = {
+#                     "row": row,
+#                     "column": col,
+#                     "position": "right",
+#                     "seat_number": f"R{row}C{col}R"
+#                 }
+#                 student_index += 1
+            
+#             row_arrangement[col_name] = {
+#                 "left": left_seat,
+#                 "right": right_seat
+#             }
+        
+#         seating["arrangement"][f"Row{row}"] = row_arrangement
+    
+#     return seating
+
+# def generate_detailed_seating_plan_pdf(seating_data: Dict[str, Any], exam_info: Dict[str, Any]) -> str:
+#     """Generate detailed PDF for seating arrangement with professional layout"""
+#     pdf_filename = f"seating_plan_{exam_info['hall']}_{exam_info['date'].replace('-', '')}_{exam_info['slot'][:2]}.pdf"
+#     pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+    
+#     doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+#     styles = getSampleStyleSheet()
+#     elements = []
+    
+#     # Title
+#     title_style = styles['Title']
+#     title_style.alignment = 1
+#     elements.append(Paragraph("IIIT DHARWAD - EXAM SEATING PLAN", title_style))
+#     elements.append(Spacer(1, 0.1 * inch))
+    
+#     # Exam Info Box
+#     info_style = styles['Normal']
+#     info_style.alignment = 1
+#     elements.append(Paragraph(f"<b>Course:</b> {exam_info['course']}", info_style))
+#     elements.append(Paragraph(f"<b>Date:</b> {exam_info['date']} | <b>Slot:</b> {exam_info['slot']}", info_style))
+#     elements.append(Paragraph(f"<b>Hall:</b> {exam_info['hall']} | <b>Invigilator:</b> {exam_info['invigilator']}", info_style))
+#     elements.append(Paragraph(f"<b>Total Students:</b> {seating_data['total_students']} | <b>Capacity Utilization:</b> {seating_data['utilization_percentage']}%", info_style))
+#     elements.append(Spacer(1, 0.3 * inch))
+    
+#     # Room Layout Diagram
+#     elements.append(Paragraph("SEATING ARRANGEMENT LAYOUT", styles['Heading2']))
+#     elements.append(Spacer(1, 0.2 * inch))
+    
+#     # Create enhanced seating table with visual cues
+#     table_data = []
+    
+#     # Header row with column indicators
+#     header_row = ["Row ↓", "COL1 (Window Side)", "COL2 (Center)", "COL3 (Door Side)"]
+#     table_data.append(header_row)
+    
+#     # Add seating rows with visual separation
+#     for row_name, row_data in seating_data["arrangement"].items():
+#         row_num = row_name.replace("Row", "")
+        
+#         # Create two lines for each row: left and right seats with better formatting
+#         left_line = [f"Row {row_num}"]
+#         right_line = [""]  # Empty for row label
+        
+#         for col in ["COL1", "COL2", "COL3"]:
+#             seats = row_data[col]
+#             # Format left seat
+#             left_display = seats["left"] if seats["left"] else "─────"
+#             left_line.append(left_display)
+            
+#             # Format right seat with different styling
+#             right_display = seats["right"] if seats["right"] else "─────"
+#             right_line.append(right_display)
+        
+#         table_data.append(left_line)
+#         table_data.append(right_line)
+#         table_data.append(["", "─────────", "─────────", "─────────"])  # Separator line
+    
+#     # Remove last separator if it's the last row
+#     if table_data and table_data[-1][0] == "":
+#         table_data.pop()
+    
+#     # Create table with enhanced styling
+#     table = Table(table_data, colWidths=[1*inch, 2.2*inch, 2.2*inch, 2.2*inch])
+#     table.setStyle(TableStyle([
+#         # Header styling
+#         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+#         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+#         ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+#         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+#         ('FONTSIZE', (0, 0), (-1, 0), 11),
+#         ('BOTTOMPADDING', (0, 0), (-1, 0), 10),
+        
+#         # Row number styling
+#         ('BACKGROUND', (0, 1), (0, -1), colors.HexColor("#34495e")),
+#         ('TEXTCOLOR', (0, 1), (0, -1), colors.whitesmoke),
+#         ('FONTNAME', (0, 1), (0, -1), 'Helvetica-Bold'),
+        
+#         # Seat styling
+#         ('BACKGROUND', (1, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+#         ('FONTNAME', (1, 1), (-1, -1), 'Helvetica'),
+#         ('FONTSIZE', (1, 1), (-1, -1), 9),
+#         ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+#         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        
+#         # Span row numbers across two lines
+#         ('SPAN', (0, 1), (0, 2)),
+#         ('SPAN', (0, 4), (0, 5)),
+#         ('SPAN', (0, 7), (0, 8)),
+#         # Continue this pattern for all rows...
+        
+#         # Highlight occupied seats
+#         ('TEXTCOLOR', (1, 1), (-1, -1), colors.black),
+#         ('FONTNAME', (1, 1), (-1, -1), 'Helvetica'),
+#     ]))
+    
+#     elements.append(table)
+#     elements.append(Spacer(1, 0.3 * inch))
+    
+#     # Room orientation guide
+#     elements.append(Paragraph("ROOM ORIENTATION", styles['Heading3']))
+#     orientation_text = [
+#         "• COL1: Window Side",
+#         "• COL2: Center Aisle", 
+#         "• COL3: Door Side",
+#         "• Each row shows Left (inner) and Right (outer) seating positions",
+#         "• Empty seats marked with ─────"
+#     ]
+    
+#     for text in orientation_text:
+#         elements.append(Paragraph(text, styles['Normal']))
+    
+#     elements.append(Spacer(1, 0.2 * inch))
+    
+#     # Footer
+#     footer_style = styles['Normal']
+#     footer_style.alignment = 1
+#     footer_style.fontSize = 8
+#     footer_style.textColor = colors.grey
+#     elements.append(Paragraph("Generated by AETIS - Automated Exam Timetable & Seating System", footer_style))
+#     elements.append(Paragraph(f"Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M')}", footer_style))
+    
+#     # Build PDF
+#     doc.build(elements)
+    
+#     return pdf_filename
+
+# # ── STUDENT ADMIT CARD GENERATION ──────────────────────
+# def generate_student_admit_card(student_id: str, student_name: str, exam_schedule: List[Dict], seating_data: Dict) -> str:
+#     """Generate individual admit card PDF for a student"""
+#     pdf_filename = f"admit_card_{student_id}.pdf"
+#     pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+    
+#     doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+#     styles = getSampleStyleSheet()
+#     elements = []
+    
+#     # Header
+#     title_style = styles['Title']
+#     title_style.alignment = 1
+#     elements.append(Paragraph("IIIT DHARWAD - EXAM ADMIT CARD", title_style))
+#     elements.append(Spacer(1, 0.2 * inch))
+    
+#     # Student Information
+#     elements.append(Paragraph("STUDENT INFORMATION", styles['Heading2']))
+#     info_data = [
+#         ["Student ID:", student_id],
+#         ["Student Name:", student_name],
+#         ["Academic Year:", "2024-2025"],
+#         ["Generated On:", datetime.now().strftime("%Y-%m-%d %H:%M")]
+#     ]
+    
+#     info_table = Table(info_data, colWidths=[2*inch, 4*inch])
+#     info_table.setStyle(TableStyle([
+#         ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+#         ('FONTSIZE', (0, 0), (-1, -1), 10),
+#         ('GRID', (0, 0), (-1, -1), 1, colors.black),
+#         ('BACKGROUND', (0, 0), (0, -1), colors.HexColor("#ecf0f1")),
+#     ]))
+#     elements.append(info_table)
+#     elements.append(Spacer(1, 0.3 * inch))
+    
+#     # Exam Schedule
+#     elements.append(Paragraph("EXAM SCHEDULE", styles['Heading2']))
+#     schedule_data = [["Date", "Course", "Time", "Hall", "Seat Number"]]
+    
+#     student_position = seating_data["student_positions"].get(student_id, {})
+#     seat_number = student_position.get("seat_number", "Not Assigned")
+    
+#     for exam in exam_schedule:
+#         if student_id in seating_data["student_positions"]:
+#             schedule_data.append([
+#                 exam["date"],
+#                 exam["course"],
+#                 exam["slot"],
+#                 exam["hall"],
+#                 seat_number
+#             ])
+    
+#     schedule_table = Table(schedule_data, repeatRows=1)
+#     schedule_table.setStyle(TableStyle([
+#         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+#         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+#         ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+#         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+#         ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+#         ('GRID', (0, 0), (-1, -1), 1, colors.black),
+#     ]))
+#     elements.append(schedule_table)
+    
+#     # Instructions
+#     elements.append(Spacer(1, 0.3 * inch))
+#     elements.append(Paragraph("EXAMINATION INSTRUCTIONS", styles['Heading2']))
+#     instructions = [
+#         "1. Carry this admit card and institute ID to the exam hall",
+#         "2. Reach the exam hall 30 minutes before the scheduled time",
+#         "3. Occup only the assigned seat mentioned above",
+#         "4. Follow all instructions given by the invigilator",
+#         "5. Mobile phones and electronic devices are strictly prohibited",
+#         "6. Any form of malpractice will lead to severe consequences"
+#     ]
+    
+#     for instruction in instructions:
+#         elements.append(Paragraph(instruction, styles['Normal']))
+    
+#     # Footer
+#     elements.append(Spacer(1, 0.3 * inch))
+#     footer_style = styles['Normal']
+#     footer_style.alignment = 1
+#     footer_style.fontSize = 8
+#     elements.append(Paragraph("This is a computer generated document. No signature required.", footer_style))
+    
+#     doc.build(elements)
+#     return pdf_filename
+
+# # ── ENHANCED GENERATE PREVIEW WITH SEATING ARRANGEMENT ─
+# @router.post("/generate-preview/")
+# async def generate_preview(start_date: str = Form(...), end_date: str = Form(...)):
+#     try:
+#         logger.info(f"🚀 Starting enhanced timetable generation for {start_date} to {end_date}")
+        
+#         # Detailed data validation
+#         missing_files = []
+#         for name, df in DATA.items():
+#             if df.empty:
+#                 missing_files.append(name)
+        
+#         if missing_files:
+#             raise HTTPException(
+#                 status_code=400, 
+#                 detail=f"Missing uploaded files: {', '.join(missing_files)}"
+#             )
+
+#         # Parse dates
+#         start = datetime.strptime(start_date, "%Y-%m-%d").date()
+#         end = datetime.strptime(end_date, "%Y-%m-%d").date()
+#         if start > end:
+#             raise HTTPException(status_code=400, detail="Start date must be before end date")
+        
+#         days = [(start + timedelta(days=i)) for i in range((end - start).days + 1)]
+#         slots_per_day = 3  # Morning, Afternoon, Evening
+
+#         # Prepare data
+#         courses_df = DATA["courses"]
+#         courses = courses_df["Course_Code"].astype(str).tolist()
+#         students_per_course = dict(zip(
+#             courses_df["Course_Code"].astype(str),
+#             courses_df["Enrolled_Student_Count"].fillna(0).astype(int)
+#         ))
+
+#         halls_df = DATA["halls"]
+#         halls = halls_df["Hall_ID"].astype(str).tolist()
+#         hall_capacities = dict(zip(
+#             halls_df["Hall_ID"].astype(str),
+#             halls_df["Capacity"].fillna(0).astype(int)
+#         ))
+
+#         faculty_df = DATA["faculty"]
+#         faculties = faculty_df["Faculty_ID"].astype(str).tolist()
+
+#         students_df = DATA["students"]
+
+#         logger.info(f"🔧 Problem Setup:")
+#         logger.info(f"  Courses: {len(courses)}")
+#         logger.info(f"  Halls: {len(halls)}")
+#         logger.info(f"  Faculty: {len(faculties)}")
+#         logger.info(f"  Days: {len(days)}")
+#         logger.info(f"  Slots per day: {slots_per_day}")
+
+#         # Enhanced CP-SAT Model with more constraints
+#         model = cp_model.CpModel()
+#         solver = cp_model.CpSolver()
+        
+#         solver.parameters.max_time_in_seconds = 90.0
+#         solver.parameters.num_search_workers = 4
+
+#         logger.info("🎯 Creating enhanced CP-SAT variables and constraints...")
+        
+#         # Create variables
+#         assignments = {}
+#         for c in courses:
+#             for d in days:
+#                 for s in range(slots_per_day):
+#                     for h in halls:
+#                         for f in faculties:
+#                             var_name = f"{c}_{d}_{s}_{h}_{f}"
+#                             assignments[(c, d, s, h, f)] = model.NewBoolVar(var_name)
+
+#         # Constraint 1: Each course scheduled exactly once
+#         for c in courses:
+#             course_vars = [
+#                 assignments[(c, d, s, h, f)]
+#                 for d in days for s in range(slots_per_day)
+#                 for h in halls for f in faculties
+#             ]
+#             model.Add(sum(course_vars) == 1)
+
+#         # Constraint 2: Hall capacity with buffer (90% utilization max)
+#         for d in days:
+#             for s in range(slots_per_day):
+#                 for h in halls:
+#                     hall_vars = []
+#                     for c in courses:
+#                         for f in faculties:
+#                             var = assignments[(c, d, s, h, f)]
+#                             hall_vars.append(var * students_per_course.get(c, 0))
+#                     if hall_vars:
+#                         model.Add(sum(hall_vars) <= int(hall_capacities[h] * 0.9))
+
+#         # Constraint 3: Faculty conflict
+#         for d in days:
+#             for s in range(slots_per_day):
+#                 for f in faculties:
+#                     faculty_vars = [
+#                         assignments[(c, d, s, h, f)]
+#                         for c in courses for h in halls
+#                     ]
+#                     if faculty_vars:
+#                         model.Add(sum(faculty_vars) <= 1)
+
+#         # Constraint 4: Avoid same hall consecutive slots for large courses
+#         large_courses = [c for c in courses if students_per_course.get(c, 0) > 100]
+#         for c in large_courses:
+#             for d in days:
+#                 for h in halls:
+#                     # Don't schedule large courses in same hall consecutively
+#                     consecutive_vars = [
+#                         assignments[(c, d, s, h, f)]
+#                         for s in range(slots_per_day) for f in faculties
+#                     ]
+#                     if consecutive_vars:
+#                         model.Add(sum(consecutive_vars) <= 1)
+
+#         logger.info("🎲 Starting enhanced solver...")
+#         status = solver.Solve(model)
+        
+#         logger.info(f"📊 Solver Status: {solver.StatusName(status)}")
+#         logger.info(f"🕒 Solver Wall Time: {solver.WallTime():.2f}s")
+        
+#         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+#             raise HTTPException(
+#                 status_code=500, 
+#                 detail="No feasible schedule found. Try increasing date range, adding more halls, or reducing course enrollments."
+#             )
+
+#         # Extract schedule with enhanced slot naming
+#         schedule = []
+#         scheduled_courses = set()
+        
+#         slot_names = {
+#             0: "9:00 AM - 12:00 PM",
+#             1: "2:00 PM - 5:00 PM", 
+#             2: "6:00 PM - 9:00 PM"
+#         }
+        
+#         for (c, d, s, h, f), var in assignments.items():
+#             if solver.Value(var):
+#                 slot_name = slot_names.get(s, f"Slot {s+1}")
+#                 schedule.append({
+#                     "date": str(d),
+#                     "course": c,
+#                     "hall": h,
+#                     "invigilator": f,
+#                     "slot": slot_name,
+#                     "students": students_per_course.get(c, 0),
+#                     "slot_index": s
+#                 })
+#                 scheduled_courses.add(c)
+
+#         # Verify all courses are scheduled
+#         unscheduled_courses = set(courses) - scheduled_courses
+#         if unscheduled_courses:
+#             raise HTTPException(
+#                 status_code=500, 
+#                 detail=f"Could not schedule all courses. Unscheduled: {', '.join(unscheduled_courses)}"
+#             )
+
+#         logger.info(f"✅ Schedule generated with {len(schedule)} exam slots")
+
+#         # Enhanced seating arrangements with student mapping
+#         logger.info("🎯 Generating enhanced seating arrangements...")
+#         students_by_course = {}
+#         student_details = {}  # Store student name and details
+        
+#         # Group students by course and store details
+#         for course in courses:
+#             # Extract students registered for this course
+#             course_students_df = students_df[
+#                 students_df['Registered_Course_Codes'].astype(str).str.contains(course, na=False)
+#             ]
+#             course_students = course_students_df['Student_ID'].astype(str).tolist()
+#             students_by_course[course] = course_students
+            
+#             # Store student details
+#             for _, student in course_students_df.iterrows():
+#                 student_id = str(student['Student_ID'])
+#                 student_details[student_id] = {
+#                     'name': student.get('Name', 'Unknown'),
+#                     'course': course
+#                 }
+
+#         # Add enhanced seating arrangement to each exam
+#         for exam in schedule:
+#             course = exam['course']
+#             hall = exam['hall']
+#             student_count = exam['students']
+#             hall_capacity = hall_capacities.get(hall, 0)
+            
+#             # Get students for this course
+#             course_students = students_by_course.get(course, [])
+            
+#             # If we don't have exact student list, generate placeholder IDs
+#             if not course_students:
+#                 course_students = [f"{course}_STU{i:03d}" for i in range(1, student_count + 1)]
+#                 for student_id in course_students:
+#                     student_details[student_id] = {
+#                         'name': f"Student {student_id}",
+#                         'course': course
+#                     }
+            
+#             # Generate enhanced seating arrangement
+#             try:
+#                 seating_arrangement = generate_seating_arrangement(
+#                     hall, course_students, hall_capacity
+#                 )
+#                 exam['seating_arrangement'] = seating_arrangement
+#                 exam['student_details'] = {sid: student_details.get(sid, {}) for sid in course_students}
+#                 logger.info(f"  ✅ Enhanced seating arrangement generated for {course} in {hall}")
+#             except Exception as e:
+#                 logger.error(f"  ❌ Failed to generate seating for {course}: {e}")
+#                 exam['seating_arrangement'] = None
+#                 exam['student_details'] = {}
+
+#         # Store enhanced schedule for PDF generation
+#         schedule_id = f"schedule_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+#         GENERATED_SCHEDULES[schedule_id] = {
+#             "schedule": schedule,
+#             "start_date": start_date,
+#             "end_date": end_date,
+#             "created_at": datetime.now(),
+#             "students_by_course": students_by_course,
+#             "student_details": student_details,
+#             "statistics": {
+#                 "total_exams": len(schedule),
+#                 "exam_days": len(set(item["date"] for item in schedule)),
+#                 "unique_courses": len(scheduled_courses),
+#                 "total_students": sum(item["students"] for item in schedule),
+#                 "hall_utilization": round((sum(item["students"] for item in schedule) / 
+#                                          (sum(hall_capacities.values()) * len(days) * slots_per_day)) * 100, 1)
+#             }
+#         }
+        
+#         return JSONResponse(content={
+#             "success": True,
+#             "schedule_id": schedule_id,
+#             "preview": schedule,
+#             "statistics": GENERATED_SCHEDULES[schedule_id]["statistics"],
+#             "message": f"✅ Enhanced timetable generated successfully! Scheduled {len(schedule)} exams across {len(set(item['date'] for item in schedule))} days."
+#         })
+        
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         logger.error(f"❌ Enhanced preview generation failed: {e}", exc_info=True)
+#         return JSONResponse(
+#             status_code=500,
+#             content={
+#                 "success": False,
+#                 "message": f"❌ Failed to generate enhanced timetable: {str(e)}"
+#             }
+#         )
+
+# # ── DOWNLOAD STUDENT ADMIT CARD ────────────────────────
+# @router.post("/download-admit-card/")
+# async def download_admit_card(schedule_id: str = Form(...), student_id: str = Form(...)):
+#     """Download individual admit card for a student"""
+#     try:
+#         logger.info(f"Generating admit card for student: {student_id}")
+        
+#         if schedule_id not in GENERATED_SCHEDULES:
+#             raise HTTPException(status_code=404, detail="Schedule not found. Please generate preview first.")
+        
+#         schedule_data = GENERATED_SCHEDULES[schedule_id]
+#         schedule = schedule_data["schedule"]
+#         student_details = schedule_data["student_details"]
+        
+#         # Find exams for this student
+#         student_exams = []
+#         for exam in schedule:
+#             if "seating_arrangement" in exam and exam["seating_arrangement"]:
+#                 if student_id in exam["seating_arrangement"]["student_positions"]:
+#                     student_exams.append(exam)
+        
+#         if not student_exams:
+#             raise HTTPException(status_code=404, detail="Student not found in any exam or no seating arrangement available")
+        
+#         # Get student details
+#         student_info = student_details.get(student_id, {})
+#         student_name = student_info.get('name', 'Unknown')
+        
+#         # Use the first exam for seating data (all should have the same seating structure for the student)
+#         seating_data = student_exams[0]["seating_arrangement"]
+        
+#         # Generate admit card
+#         pdf_filename = generate_student_admit_card(student_id, student_name, student_exams, seating_data)
+#         pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+        
+#         return FileResponse(
+#             path=pdf_path, 
+#             media_type="application/pdf", 
+#             filename=pdf_filename,
+#             headers={"Content-Disposition": f"attachment; filename={pdf_filename}"}
+#         )
+        
+#     except Exception as e:
+#         logger.error(f"Admit card generation failed: {e}")
+#         raise HTTPException(status_code=500, detail=f"Admit card generation failed: {str(e)}")
+
+# # ── DOWNLOAD ENHANCED SEATING PLAN PDF ──────────────────
+# @router.post("/download-seating-plan/")
+# async def download_seating_plan(schedule_id: str = Form(...), exam_index: int = Form(...)):
+#     """Download individual enhanced seating plan PDF for a specific exam"""
+#     try:
+#         logger.info(f"Generating enhanced seating plan PDF for schedule: {schedule_id}, exam: {exam_index}")
+        
+#         if schedule_id not in GENERATED_SCHEDULES:
+#             raise HTTPException(status_code=404, detail="Schedule not found. Please generate preview first.")
+        
+#         schedule_data = GENERATED_SCHEDULES[schedule_id]
+#         schedule = schedule_data["schedule"]
+        
+#         if exam_index < 0 or exam_index >= len(schedule):
+#             raise HTTPException(status_code=400, detail="Invalid exam index")
+        
+#         exam = schedule[exam_index]
+        
+#         if "seating_arrangement" not in exam or not exam["seating_arrangement"]:
+#             raise HTTPException(status_code=400, detail="No seating arrangement available for this exam")
+        
+#         # Generate enhanced seating plan PDF
+#         pdf_filename = generate_detailed_seating_plan_pdf(exam["seating_arrangement"], exam)
+#         pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+        
+#         return FileResponse(
+#             path=pdf_path, 
+#             media_type="application/pdf", 
+#             filename=pdf_filename,
+#             headers={"Content-Disposition": f"attachment; filename={pdf_filename}"}
+#         )
+        
+#     except Exception as e:
+#         logger.error(f"Enhanced seating plan PDF generation failed: {e}")
+#         raise HTTPException(status_code=500, detail=f"Seating plan generation failed: {str(e)}")
+
+# # ── GET SCHEDULE STATISTICS ────────────────────────────
+# @router.get("/schedule-stats/{schedule_id}")
+# async def get_schedule_stats(schedule_id: str):
+#     """Get detailed statistics for a generated schedule"""
+#     if schedule_id not in GENERATED_SCHEDULES:
+#         raise HTTPException(status_code=404, detail="Schedule not found")
+    
+#     schedule_data = GENERATED_SCHEDULES[schedule_id]
+#     return {
+#         "success": True,
+#         "schedule_id": schedule_id,
+#         "statistics": schedule_data.get("statistics", {}),
+#         "generated_at": schedule_data["created_at"],
+#         "date_range": {
+#             "start": schedule_data["start_date"],
+#             "end": schedule_data["end_date"]
+#         }
+#     }
+
+# # ── KEEP EXISTING ENDPOINTS ────────────────────────────
+# # [Keep all the existing endpoints like download-pdf, upload-status, debug-data]
+# # They remain the same as in your previous code...
+
+# # ── DOWNLOAD COMPREHENSIVE PDF ─────────────────────────
+# @router.post("/download-pdf/")
+# async def download_pdf(schedule_id: str = Form(...)):
+#     try:
+#         logger.info(f"Generating comprehensive PDF for schedule: {schedule_id}")
+        
+#         if schedule_id not in GENERATED_SCHEDULES:
+#             raise HTTPException(status_code=404, detail="Schedule not found. Please generate preview first.")
+        
+#         schedule_data = GENERATED_SCHEDULES[schedule_id]
+#         schedule = schedule_data["schedule"]
+#         start_date = schedule_data["start_date"]
+#         end_date = schedule_data["end_date"]
+        
+#         if not schedule:
+#             raise HTTPException(status_code=400, detail="No schedule data available")
+        
+#         # Generate PDF (keep your existing PDF generation code here)
+#         pdf_filename = f"exam_timetable_{start_date}_to_{end_date}.pdf"
+#         pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+        
+#         # [Your existing PDF generation code...]
+        
+#         return FileResponse(
+#             path=pdf_path, 
+#             media_type="application/pdf", 
+#             filename=pdf_filename,
+#             headers={"Content-Disposition": f"attachment; filename={pdf_filename}"}
+#         )
+        
+#     except Exception as e:
+#         logger.error(f"PDF generation failed: {e}")
+#         raise HTTPException(status_code=500, detail=f"PDF generation failed: {str(e)}")
+
+# # ── GET UPLOAD STATUS ───────────────────────────────────
+# @router.get("/upload-status/")
+# async def get_upload_status():
+#     """Check which files are uploaded"""
+#     status = {}
+#     for name, df in DATA.items():
+#         status[name] = {
+#             "uploaded": not df.empty,
+#             "rows": len(df) if not df.empty else 0,
+#             "columns": list(df.columns) if not df.empty else []
+#         }
+#     return status
+
+# @router.get("/debug-data/")
+# async def debug_data():
+#     """Debug endpoint to check uploaded data"""
+#     debug_info = {}
+#     for name, df in DATA.items():
+#         debug_info[name] = {
+#             "uploaded": not df.empty,
+#             "rows": len(df) if not df.empty else 0,
+#             "columns": list(df.columns) if not df.empty else [],
+#             "sample_data": df.head(3).to_dict('records') if not df.empty else []
+#         }
+#     return debug_info
+# exam_router.py
+
+
+
+
+
+# from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+# from fastapi.responses import FileResponse, JSONResponse
+# import pandas as pd
+# import os
+# import shutil
+# from datetime import datetime, timedelta
+# import logging
+# from typing import List, Dict, Any
+# import math
+# import random
+
+# # CP-SAT
+# try:
+#     from ortools.sat.python import cp_model
+# except ImportError as e:
+#     raise ImportError("ortools not installed") from e
+
+# # PDF (reportlab)
+# from reportlab.lib.pagesizes import A4
+# from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+# from reportlab.lib import colors
+# from reportlab.lib.styles import getSampleStyleSheet
+# from reportlab.lib.units import inch
+
+# logging.basicConfig(level=logging.INFO)
+# logger = logging.getLogger(__name__)
+
+# router = APIRouter(prefix="/admin", tags=["Admin"])
+
+# UPLOAD_DIR = "/app/uploads"
+# STATIC_DIR = "/app/static"
+# os.makedirs(UPLOAD_DIR, exist_ok=True)
+# os.makedirs(STATIC_DIR, exist_ok=True)
+
+# DATA = {
+#     "students": pd.DataFrame(),
+#     "courses": pd.DataFrame(),
+#     "faculty": pd.DataFrame(),
+#     "halls": pd.DataFrame()
+# }
+
+# GENERATED_SCHEDULES = {}
+
+# def validate_df(df: pd.DataFrame, required: list, name: str):
+#     df.columns = df.columns.str.strip()
+#     missing = [col for col in required if col not in df.columns]
+#     if missing:
+#         raise HTTPException(status_code=400, detail=f"{name}: Missing columns: {missing}")
+
+# # ----------------------
+# # Upload endpoints
+# # ----------------------
+# @router.post("/upload/students/")
+# async def upload_students(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"students_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Student_ID", "Name", "Registered_Course_Codes"], "Students")
+#         DATA["students"] = df
+#         return {"message": "Students uploaded", "rows": len(df)}
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/courses/")
+# async def upload_courses(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"courses_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Course_Code", "Enrolled_Student_Count"], "Courses")
+#         DATA["courses"] = df
+#         return {"message": "Courses uploaded", "rows": len(df)}
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/faculty/")
+# async def upload_faculty(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"faculty_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Faculty_ID"], "Faculty")
+#         DATA["faculty"] = df
+#         return {"message": "Faculty uploaded", "rows": len(df)}
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# @router.post("/upload/halls/")
+# async def upload_halls(file: UploadFile = File(...)):
+#     try:
+#         if not file.filename.endswith('.xlsx'):
+#             raise HTTPException(status_code=400, detail="Only .xlsx allowed")
+#         path = os.path.join(UPLOAD_DIR, f"halls_{datetime.now().timestamp()}.xlsx")
+#         with open(path, "wb") as f:
+#             shutil.copyfileobj(file.file, f)
+#         df = pd.read_excel(path)
+#         validate_df(df, ["Hall_ID", "Capacity"], "Halls")
+#         DATA["halls"] = df
+#         return {"message": "Halls uploaded", "rows": len(df)}
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# # ----------------------
+# # Seating helpers
+# # ----------------------
+# def generate_seating_arrangement(hall_id: str, student_ids: List[str], hall_capacity: int) -> Dict[str, Any]:
+#     """
+#     Generate seating arrangement.
+#     3 columns, dynamic rows, 2 students per column per row (6 seats/row).
+#     Student_ids must be <= hall_capacity.
+#     """
+#     shuffled_students = student_ids.copy()
+#     random.shuffle(shuffled_students)
+
+#     total_seats_needed = len(shuffled_students)
+#     if total_seats_needed > hall_capacity:
+#         # Trim if too many (should not normally happen because we interleave to capacity)
+#         shuffled_students = shuffled_students[:hall_capacity]
+#         total_seats_needed = hall_capacity
+
+#     rows_needed = math.ceil(total_seats_needed / 6)
+#     max_rows = min(rows_needed, 12)
+
+#     seating = {
+#         "hall_id": hall_id,
+#         "total_students": total_seats_needed,
+#         "total_seats": hall_capacity,
+#         "utilization_percentage": round((total_seats_needed / hall_capacity) * 100, 1) if hall_capacity else 0,
+#         "layout": {
+#             "columns": 3,
+#             "rows": max_rows,
+#             "seats_per_row": 6,
+#             "total_seats": max_rows * 6
+#         },
+#         "arrangement": {},
+#         "student_positions": {}
+#     }
+
+#     student_index = 0
+#     for row in range(1, seating["layout"]["rows"] + 1):
+#         row_arrangement = {}
+#         for col in range(1, 4):
+#             col_name = f"COL{col}"
+#             left_seat = None
+#             right_seat = None
+
+#             if student_index < len(shuffled_students):
+#                 left_seat = shuffled_students[student_index]
+#                 seating["student_positions"][left_seat] = {
+#                     "row": row,
+#                     "column": col,
+#                     "position": "left",
+#                     "seat_number": f"R{row}C{col}L"
+#                 }
+#                 student_index += 1
+
+#             if student_index < len(shuffled_students):
+#                 right_seat = shuffled_students[student_index]
+#                 seating["student_positions"][right_seat] = {
+#                     "row": row,
+#                     "column": col,
+#                     "position": "right",
+#                     "seat_number": f"R{row}C{col}R"
+#                 }
+#                 student_index += 1
+
+#             row_arrangement[col_name] = {"left": left_seat, "right": right_seat}
+
+#         seating["arrangement"][f"Row{row}"] = row_arrangement
+
+#     return seating
+
+# def interleave_students_across_courses(course_list: List[str], students_by_course: Dict[str, List[str]], hall_capacity: int) -> List[str]:
+#     """
+#     Round-robin interleave students from multiple courses to mix branches in a hall.
+#     Returns combined list of student_ids (length <= hall_capacity).
+#     """
+#     # Make copies to pop from
+#     queues = [students_by_course.get(c, []).copy() for c in course_list]
+#     combined = []
+#     while any(queues) and len(combined) < hall_capacity:
+#         for q in queues:
+#             if q and len(combined) < hall_capacity:
+#                 combined.append(q.pop(0))
+#     return combined
+
+# # ----------------------
+# # PDF generation (seating & admit)
+# # ----------------------
+# def generate_detailed_seating_plan_pdf(seating_data: Dict[str, Any], exam_info: Dict[str, Any]) -> str:
+#     pdf_filename = f"seating_plan_{exam_info['hall']}_{exam_info['date'].replace('-', '')}_{exam_info['slot'].replace(':','').replace(' ','')}.pdf"
+#     pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+
+#     doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+#     styles = getSampleStyleSheet()
+#     elements = []
+
+#     title_style = styles['Title']
+#     title_style.alignment = 1
+#     elements.append(Paragraph("EXAM SEATING PLAN", title_style))
+#     elements.append(Spacer(1, 0.1 * inch))
+
+#     info_style = styles['Normal']
+#     info_style.alignment = 1
+#     elements.append(Paragraph(f"<b>Course:</b> {exam_info['course']}", info_style))
+#     elements.append(Paragraph(f"<b>Date:</b> {exam_info['date']} | <b>Slot:</b> {exam_info['slot']}", info_style))
+#     elements.append(Paragraph(f"<b>Hall:</b> {exam_info['hall']} | <b>Invigilator:</b> {exam_info.get('invigilator','')}", info_style))
+#     elements.append(Paragraph(f"<b>Total Students:</b> {seating_data.get('total_students',0)} | <b>Capacity Utilization:</b> {seating_data.get('utilization_percentage',0)}%", info_style))
+#     elements.append(Spacer(1, 0.3 * inch))
+
+#     elements.append(Paragraph("SEATING ARRANGEMENT LAYOUT", styles['Heading2']))
+#     elements.append(Spacer(1, 0.2 * inch))
+
+#     table_data = []
+#     header_row = ["Row ↓", "COL1 (Window Side)", "COL2 (Center)", "COL3 (Door Side)"]
+#     table_data.append(header_row)
+
+#     for row_name, row_data in seating_data.get("arrangement", {}).items():
+#         row_num = row_name.replace("Row", "")
+#         left_line = [f"Row {row_num}"]
+#         right_line = [""]
+#         for col in ["COL1", "COL2", "COL3"]:
+#             seats = row_data[col]
+#             left_display = seats["left"] if seats["left"] else "─────"
+#             right_display = seats["right"] if seats["right"] else "─────"
+#             left_line.append(left_display)
+#             right_line.append(right_display)
+#         table_data.append(left_line)
+#         table_data.append(right_line)
+#         table_data.append(["", "─────────", "─────────", "─────────"])
+
+#     if table_data and table_data[-1][0] == "":
+#         table_data.pop()
+
+#     table = Table(table_data, colWidths=[1*inch, 2.2*inch, 2.2*inch, 2.2*inch])
+#     table.setStyle(TableStyle([
+#         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+#         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+#         ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+#         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+#         ('FONTSIZE', (0, 0), (-1, 0), 11),
+#         ('BOTTOMPADDING', (0, 0), (-1, 0), 10),
+#         ('BACKGROUND', (0, 1), (0, -1), colors.HexColor("#34495e")),
+#         ('TEXTCOLOR', (0, 1), (0, -1), colors.whitesmoke),
+#         ('FONTNAME', (0, 1), (0, -1), 'Helvetica-Bold'),
+#         ('BACKGROUND', (1, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+#         ('FONTNAME', (1, 1), (-1, -1), 'Helvetica'),
+#         ('FONTSIZE', (1, 1), (-1, -1), 9),
+#         ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+#         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+#         ('TEXTCOLOR', (1, 1), (-1, -1), colors.black),
+#     ]))
+
+#     elements.append(table)
+#     elements.append(Spacer(1, 0.3 * inch))
+
+#     elements.append(Paragraph("ROOM ORIENTATION", styles['Heading3']))
+#     orientation_text = [
+#         "• COL1: Window Side",
+#         "• COL2: Center Aisle",
+#         "• COL3: Door Side",
+#         "• Each row shows Left (inner) and Right (outer) seating positions",
+#         "• Empty seats marked with ─────"
+#     ]
+#     for text in orientation_text:
+#         elements.append(Paragraph(text, styles['Normal']))
+
+#     elements.append(Spacer(1, 0.2 * inch))
+
+#     footer_style = styles['Normal']
+#     footer_style.alignment = 1
+#     footer_style.fontSize = 8
+#     footer_style.textColor = colors.grey
+#     elements.append(Paragraph("Generated by Automated Exam Timetable & Seating System", footer_style))
+#     elements.append(Paragraph(f"Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M')}", footer_style))
+
+#     doc.build(elements)
+#     return pdf_filename
+
+# def generate_student_admit_card(student_id: str, student_name: str, exam_schedule: List[Dict], seating_data: Dict) -> str:
+#     pdf_filename = f"admit_card_{student_id}.pdf"
+#     pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+
+#     doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+#     styles = getSampleStyleSheet()
+#     elements = []
+
+#     title_style = styles['Title']
+#     title_style.alignment = 1
+#     elements.append(Paragraph("EXAM ADMIT CARD", title_style))
+#     elements.append(Spacer(1, 0.2 * inch))
+
+#     elements.append(Paragraph("STUDENT INFORMATION", styles['Heading2']))
+#     info_data = [
+#         ["Student ID:", student_id],
+#         ["Student Name:", student_name],
+#         ["Academic Year:", "2024-2025"],
+#         ["Generated On:", datetime.now().strftime("%Y-%m-%d %H:%M")]
+#     ]
+#     info_table = Table(info_data, colWidths=[2*inch, 4*inch])
+#     info_table.setStyle(TableStyle([
+#         ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+#         ('FONTSIZE', (0, 0), (-1, -1), 10),
+#         ('GRID', (0, 0), (-1, -1), 1, colors.black),
+#         ('BACKGROUND', (0, 0), (0, -1), colors.HexColor("#ecf0f1")),
+#     ]))
+#     elements.append(info_table)
+#     elements.append(Spacer(1, 0.3 * inch))
+
+#     elements.append(Paragraph("EXAM SCHEDULE", styles['Heading2']))
+#     schedule_data = [["Date", "Course", "Time", "Hall", "Seat Number"]]
+#     student_position = seating_data.get("student_positions", {}).get(student_id, {})
+#     seat_number = student_position.get("seat_number", "Not Assigned")
+
+#     for exam in exam_schedule:
+#         if student_id in seating_data.get("student_positions", {}):
+#             schedule_data.append([
+#                 exam["date"],
+#                 exam["course"],
+#                 exam["slot"],
+#                 exam["hall"],
+#                 seat_number
+#             ])
+
+#     schedule_table = Table(schedule_data, repeatRows=1)
+#     schedule_table.setStyle(TableStyle([
+#         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+#         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+#         ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+#         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+#         ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+#         ('GRID', (0, 0), (-1, -1), 1, colors.black),
+#     ]))
+#     elements.append(schedule_table)
+
+#     elements.append(Spacer(1, 0.3 * inch))
+#     elements.append(Paragraph("EXAMINATION INSTRUCTIONS", styles['Heading2']))
+#     instructions = [
+#         "1. Carry this admit card and institute ID to the exam hall",
+#         "2. Reach the exam hall 30 minutes before the scheduled time",
+#         "3. Occupy only the assigned seat mentioned above",
+#         "4. Follow all instructions given by the invigilator",
+#         "5. Mobile phones and electronic devices are strictly prohibited",
+#         "6. Any form of malpractice will lead to severe consequences"
+#     ]
+#     for instruction in instructions:
+#         elements.append(Paragraph(instruction, styles['Normal']))
+
+#     elements.append(Spacer(1, 0.3 * inch))
+#     footer_style = styles['Normal']
+#     footer_style.alignment = 1
+#     footer_style.fontSize = 8
+#     elements.append(Paragraph("This is a computer generated document. No signature required.", footer_style))
+
+#     doc.build(elements)
+#     return pdf_filename
+
+# # ----------------------
+# # Main generate-preview endpoint (with improved CP-SAT)
+# # ----------------------
+# @router.post("/generate-preview/")
+# async def generate_preview(start_date: str = Form(...), end_date: str = Form(...)):
+#     try:
+#         logger.info(f"Starting timetable generation for {start_date} to {end_date}")
+
+#         missing_files = []
+#         for name, df in DATA.items():
+#             if df.empty:
+#                 missing_files.append(name)
+#         if missing_files:
+#             raise HTTPException(status_code=400, detail=f"Missing uploaded files: {', '.join(missing_files)}")
+
+#         # Parse dates
+#         start = datetime.strptime(start_date, "%Y-%m-%d").date()
+#         end = datetime.strptime(end_date, "%Y-%m-%d").date()
+#         if start > end:
+#             raise HTTPException(status_code=400, detail="Start date must be before end date")
+
+#         days = [(start + timedelta(days=i)) for i in range((end - start).days + 1)]
+#         slots_per_day = 3  # morning, afternoon, evening
+
+#         courses_df = DATA["courses"]
+#         courses = courses_df["Course_Code"].astype(str).tolist()
+#         students_per_course = dict(zip(
+#             courses_df["Course_Code"].astype(str),
+#             courses_df["Enrolled_Student_Count"].fillna(0).astype(int)
+#         ))
+
+#         halls_df = DATA["halls"]
+#         halls = halls_df["Hall_ID"].astype(str).tolist()
+#         hall_capacities = dict(zip(
+#             halls_df["Hall_ID"].astype(str),
+#             halls_df["Capacity"].fillna(0).astype(int)
+#         ))
+
+#         faculty_df = DATA["faculty"]
+#         faculties = faculty_df["Faculty_ID"].astype(str).tolist()
+
+#         students_df = DATA["students"]
+
+#         logger.info(f"Courses: {len(courses)}, Halls: {len(halls)}, Faculties: {len(faculties)}, Days: {len(days)}")
+
+#         model = cp_model.CpModel()
+#         solver = cp_model.CpSolver()
+#         solver.parameters.max_time_in_seconds = 120.0
+#         solver.parameters.num_search_workers = 8
+
+#         # -------------------------
+#         # Create assignment variables (c, d, s, h, f)
+#         # -------------------------
+#         assignments = {}
+#         days_shuffled = days.copy()
+#         random.shuffle(days_shuffled)
+#         for c in courses:
+#             for d in days_shuffled:
+#                 for s in range(slots_per_day):
+#                     for h in halls:
+#                         for f in faculties:
+#                             var_name = f"a_{c}_{d}_{s}_{h}_{f}"
+#                             assignments[(c, d, s, h, f)] = model.NewBoolVar(var_name)
+
+#         # Each course scheduled exactly once
+#         for c in courses:
+#             course_vars = [
+#                 assignments[(c, d, s, h, f)]
+#                 for d in days for s in range(slots_per_day)
+#                 for h in halls for f in faculties
+#             ]
+#             model.Add(sum(course_vars) == 1)
+
+#         # Hall capacity (90% buffer)
+#         for d in days:
+#             for s in range(slots_per_day):
+#                 for h in halls:
+#                     expr = []
+#                     for c in courses:
+#                         for f in faculties:
+#                             expr.append(assignments[(c, d, s, h, f)] * students_per_course.get(c, 0))
+#                     if expr:
+#                         model.Add(sum(expr) <= int(hall_capacities.get(h, 0) * 0.9))
+
+#         # Faculty conflict: one invigilator max per slot
+#         for d in days:
+#             for s in range(slots_per_day):
+#                 for f in faculties:
+#                     faculty_vars = [assignments[(c, d, s, h, f)] for c in courses for h in halls]
+#                     if faculty_vars:
+#                         model.Add(sum(faculty_vars) <= 1)
+
+#         # Avoid same hall consecutive slots for very large courses (>100)
+#         large_courses = [c for c in courses if students_per_course.get(c, 0) > 100]
+#         for c in large_courses:
+#             for d in days:
+#                 for h in halls:
+#                     consecutive_vars = [assignments[(c, d, s, h, f)] for s in range(slots_per_day) for f in faculties]
+#                     if consecutive_vars:
+#                         model.Add(sum(consecutive_vars) <= 1)
+
+#         # -------------------------
+#         # Prefer 1 exam/day, allow 2 when needed (Option B)
+#         # Implement via Boolean day_ge_2[d] indicator and minimize sum(day_ge_2)
+#         # -------------------------
+#         course_day = {}  # course_day[(c,d)] -> Bool if course c is scheduled on day d
+#         for c in courses:
+#             for d in days:
+#                 b = model.NewBoolVar(f"course_{c}_on_{d}")
+#                 # Link with assignments: sum over slots,halls,faculties == b
+#                 model.Add(
+#                     sum(assignments[(c, d, s, h, f)] for s in range(slots_per_day) for h in halls for f in faculties) == b
+#                 )
+#                 course_day[(c, d)] = b
+
+#         exams_on_day = {}
+#         day_ge_2 = {}
+#         for d in days:
+#             # integer var: number of exams on this day
+#             exams_var = model.NewIntVar(0, len(courses), f"exams_on_{d}")
+#             model.Add(exams_var == sum(course_day[(c, d)] for c in courses))
+#             exams_on_day[d] = exams_var
+
+#             # boolean indicates whether this day is allowed to have 2 exams (0 -> only 0 or 1 allowed)
+#             dg2 = model.NewBoolVar(f"day_ge_2_{d}")
+#             # enforce exams_on_day <= 1 + dg2 * (2 - 1)  => if dg2=0 => <=1 ; if dg2=1 => <=2
+#             model.Add(exams_var <= 1 + dg2 * 1)
+#             day_ge_2[d] = dg2
+
+#         # Objective: minimize number of days that have 2 exams (prefer 1/exam day)
+#         model.Minimize(sum(day_ge_2[d] for d in days))
+
+#         logger.info("Solving CP-SAT model...")
+#         status = solver.Solve(model)
+#         logger.info(f"Solver status: {solver.StatusName(status)}; wall time: {solver.WallTime():.2f}s")
+
+#         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+#             raise HTTPException(status_code=500, detail="No feasible schedule found. Try increasing date range, adding halls, or reducing enrollments.")
+
+#         # Build schedule
+#         schedule = []
+#         slot_names = {0: "9:00 AM - 12:00 PM", 1: "2:00 PM - 5:00 PM", 2: "6:00 PM - 9:00 PM"}
+#         scheduled_courses = set()
+#         for (c, d, s, h, f), var in assignments.items():
+#             if solver.Value(var):
+#                 schedule.append({
+#                     "date": str(d),
+#                     "course": c,
+#                     "hall": h,
+#                     "invigilator": f,
+#                     "slot": slot_names.get(s, f"Slot {s+1}"),
+#                     "students": students_per_course.get(c, 0),
+#                     "slot_index": s
+#                 })
+#                 scheduled_courses.add(c)
+
+#         unscheduled_courses = set(courses) - scheduled_courses
+#         if unscheduled_courses:
+#             raise HTTPException(status_code=500, detail=f"Could not schedule all courses: {', '.join(unscheduled_courses)}")
+
+#         logger.info(f"Scheduled {len(schedule)} exams")
+
+#         # -------------------------
+#         # Seating: map students per course and combine per hall+date+slot
+#         # -------------------------
+#         students_by_course = {}
+#         student_details = {}
+#         for course in courses:
+#             course_students_df = students_df[students_df['Registered_Course_Codes'].astype(str).str.contains(course, na=False)]
+#             course_students = course_students_df['Student_ID'].astype(str).tolist()
+#             students_by_course[course] = course_students
+#             for _, student in course_students_df.iterrows():
+#                 sid = str(student['Student_ID'])
+#                 student_details[sid] = {'name': student.get('Name', 'Unknown'), 'course': course}
+
+#         # Create a mapping hall_slot -> schedule indices
+#         hall_slot_map: Dict[Any, List[int]] = {}
+#         for idx, item in enumerate(schedule):
+#             key = (item["date"], item["slot_index"], item["hall"])
+#             hall_slot_map.setdefault(key, []).append(idx)
+
+#         for key, exam_indices in hall_slot_map.items():
+#             date, slot_index, hall = key
+#             hall_capacity = hall_capacities.get(hall, 0)
+#             courses_in_slot = [schedule[i]["course"] for i in exam_indices]
+
+#             # prepare per-course student lists (generate placeholders if required)
+#             course_students_map = {}
+#             for c in courses_in_slot:
+#                 lst = students_by_course.get(c, [])
+#                 if not lst:
+#                     cnt = students_per_course.get(c, 0)
+#                     lst = [f"{c}_STU{i:03d}" for i in range(1, cnt + 1)]
+#                     for sid in lst:
+#                         student_details.setdefault(sid, {'name': f"Student {sid}", 'course': c})
+#                 course_students_map[c] = lst
+
+#             # Interleave to fill the hall (mixed seating)
+#             combined_students = interleave_students_across_courses(courses_in_slot, course_students_map, hall_capacity)
+
+#             try:
+#                 combined_seating = generate_seating_arrangement(hall, combined_students, hall_capacity)
+#             except Exception as e:
+#                 logger.error(f"Failed combined seating for {hall} on {date} slot {slot_index}: {e}")
+#                 combined_seating = None
+
+#             # Attach seating to each exam entry (combined seating + per-course filtered positions)
+#             if combined_seating:
+#                 for i in exam_indices:
+#                     c = schedule[i]["course"]
+#                     # filter positions for this course
+#                     seats_for_course = {
+#                         'student_positions': {},
+#                         'arrangement': combined_seating.get('arrangement', {}),
+#                         'hall_id': hall,
+#                         'total_students': len([sid for sid in combined_students if (student_details.get(sid,{}).get('course')==c) or sid.startswith(f"{c}_STU")]),
+#                         'total_seats': hall_capacity,
+#                         'utilization_percentage': round((len([sid for sid in combined_students if (student_details.get(sid,{}).get('course')==c) or sid.startswith(f"{c}_STU")]) / hall_capacity) * 100, 1) if hall_capacity else 0
+#                     }
+#                     for sid, pos in combined_seating.get("student_positions", {}).items():
+#                         owner_course = student_details.get(sid, {}).get('course')
+#                         if owner_course == c or sid.startswith(f"{c}_STU"):
+#                             seats_for_course['student_positions'][sid] = pos
+#                     schedule[i]['combined_seating'] = combined_seating
+#                     schedule[i]['seating_arrangement'] = seats_for_course
+#                     schedule[i]['student_details'] = {sid: student_details.get(sid,{}) for sid in (course_students_map.get(c,[]))}
+#             else:
+#                 # fallback per-course seating generation
+#                 for i in exam_indices:
+#                     c = schedule[i]["course"]
+#                     course_students = course_students_map.get(c, [])
+#                     try:
+#                         seating_arrangement = generate_seating_arrangement(hall, course_students, hall_capacity)
+#                         schedule[i]['seating_arrangement'] = seating_arrangement
+#                         schedule[i]['student_details'] = {sid: student_details.get(sid, {}) for sid in course_students}
+#                     except Exception as e:
+#                         logger.error(f"Failed seating for {c} in fallback: {e}")
+#                         schedule[i]['seating_arrangement'] = None
+#                         schedule[i]['student_details'] = {}
+
+#         # Store generated schedule
+#         schedule_id = f"schedule_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+#         GENERATED_SCHEDULES[schedule_id] = {
+#             "schedule": schedule,
+#             "start_date": start_date,
+#             "end_date": end_date,
+#             "created_at": datetime.now(),
+#             "students_by_course": students_by_course,
+#             "student_details": student_details,
+#             "statistics": {
+#                 "total_exams": len(schedule),
+#                 "exam_days": len(set(item["date"] for item in schedule)),
+#                 "unique_courses": len(scheduled_courses),
+#                 "total_students": sum(item["students"] for item in schedule),
+#                 "hall_utilization": round((sum(item["students"] for item in schedule) / 
+#                                          (sum(hall_capacities.values()) * len(days) * slots_per_day)) * 100, 1) if sum(hall_capacities.values())>0 else 0
+#             }
+#         }
+
+#         return JSONResponse(content={
+#             "success": True,
+#             "schedule_id": schedule_id,
+#             "preview": schedule,
+#             "statistics": GENERATED_SCHEDULES[schedule_id]["statistics"],
+#             "message": f"Timetable generated. Minimized days with 2 exams where possible (Option B)."
+#         })
+
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         logger.exception("Failed to generate preview")
+#         return JSONResponse(status_code=500, content={"success": False, "message": f"Failed to generate timetable: {str(e)}"})
+
+# # ----------------------
+# # Admit card download
+# # ----------------------
+# @router.post("/download-admit-card/")
+# async def download_admit_card(schedule_id: str = Form(...), student_id: str = Form(...)):
+#     try:
+#         if schedule_id not in GENERATED_SCHEDULES:
+#             raise HTTPException(status_code=404, detail="Schedule not found")
+#         schedule_data = GENERATED_SCHEDULES[schedule_id]
+#         schedule = schedule_data["schedule"]
+#         student_details = schedule_data["student_details"]
+
+#         # Find all exams where this student is present (use combined_seating -> student_positions)
+#         student_exams = []
+#         seating_for_student = None
+#         for exam in schedule:
+#             cs = exam.get("combined_seating") or exam.get("seating_arrangement")
+#             if cs and student_id in cs.get("student_positions", {}):
+#                 student_exams.append(exam)
+#                 # Use combined seating as the primary seating layout for that exam
+#                 seating_for_student = cs
+
+#         if not student_exams:
+#             raise HTTPException(status_code=404, detail="Student not found in any exam or no seating assigned")
+
+#         student_info = student_details.get(student_id, {})
+#         student_name = student_info.get('name', 'Unknown')
+
+#         # Use seating of the first exam where student is present (admit card will list all exams)
+#         pdf_filename = generate_student_admit_card(student_id, student_name, student_exams, seating_for_student)
+#         pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+#         return FileResponse(path=pdf_path, media_type="application/pdf", filename=pdf_filename,
+#                             headers={"Content-Disposition": f"attachment; filename={pdf_filename}"})
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         logger.exception("Admit card generation failed")
+#         raise HTTPException(status_code=500, detail=str(e))
+
+# # ----------------------
+# # Download seating plan for a specific exam index
+# # ----------------------
+# @router.post("/download-seating-plan/")
+# async def download_seating_plan(schedule_id: str = Form(...), exam_index: int = Form(...)):
+#     try:
+#         if schedule_id not in GENERATED_SCHEDULES:
+#             raise HTTPException(status_code=404, detail="Schedule not found")
+#         schedule = GENERATED_SCHEDULES[schedule_id]["schedule"]
+#         if exam_index < 0 or exam_index >= len(schedule):
+#             raise HTTPException(status_code=400, detail="Invalid exam index")
+#         exam = schedule[exam_index]
+#         seating = exam.get("combined_seating") or exam.get("seating_arrangement")
+#         if not seating:
+#             raise HTTPException(status_code=400, detail="No seating arrangement available for this exam")
+#         pdf_filename = generate_detailed_seating_plan_pdf(seating, exam)
+#         pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+#         return FileResponse(path=pdf_path, media_type="application/pdf", filename=pdf_filename,
+#                             headers={"Content-Disposition": f"attachment; filename={pdf_filename}"})
+#     except HTTPException:
+#         raise
+#     except Exception as e:
+#         logger.exception("Seating plan PDF generation failed")
+#         raise HTTPException(status_code=500, detail=str(e))
+
+# # ----------------------
+# # Stats and utilities
+# # ----------------------
+# @router.get("/schedule-stats/{schedule_id}")
+# async def get_schedule_stats(schedule_id: str):
+#     if schedule_id not in GENERATED_SCHEDULES:
+#         raise HTTPException(status_code=404, detail="Schedule not found")
+#     schedule_data = GENERATED_SCHEDULES[schedule_id]
+#     return {
+#         "success": True,
+#         "schedule_id": schedule_id,
+#         "statistics": schedule_data.get("statistics", {}),
+#         "generated_at": schedule_data["created_at"].isoformat(),
+#         "date_range": {"start": schedule_data["start_date"], "end": schedule_data["end_date"]}
+#     }
+
+# @router.get("/upload-status/")
+# async def get_upload_status():
+#     status = {}
+#     for name, df in DATA.items():
+#         status[name] = {"uploaded": not df.empty, "rows": len(df) if not df.empty else 0, "columns": list(df.columns) if not df.empty else []}
+#     return status
+
+# @router.get("/debug-data/")
+# async def debug_data():
+#     debug_info = {}
+#     for name, df in DATA.items():
+#         debug_info[name] = {
+#             "uploaded": not df.empty,
+#             "rows": len(df) if not df.empty else 0,
+#             "columns": list(df.columns) if not df.empty else [],
+#             "sample_data": df.head(3).to_dict('records') if not df.empty else []
+#         }
+#     return debug_info
+
+
+
+#most updated
+
+
+# exam_router.py - UPDATED VERSION WITH CRITICAL FIXES
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks
+from fastapi.responses import FileResponse, JSONResponse
+import pandas as pd
+import os
+import shutil
+from datetime import datetime, timedelta
+import logging
+from typing import List, Dict, Any, Optional
+import math
+import random
+import uuid
+import hashlib
+from collections import deque
+import asyncio
+from functools import wraps
+import traceback
+
+# CP-SAT
+try:
+    from ortools.sat.python import cp_model
+except ImportError as e:
+    raise ImportError("ortools not installed") from e
+
+# PDF (reportlab)
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+
+# Configure logging with more detail
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/admin", tags=["Admin"])
+
+# Configuration constants
+UPLOAD_DIR = "/app/uploads"
+STATIC_DIR = "/app/static"
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB limit
+ALLOWED_EXTENSIONS = {'.xlsx'}
+SCHEDULE_TTL_HOURS = 24
+SOLVER_TIMEOUT_SECONDS = 120.0
+SOLVER_WORKERS = min(8, os.cpu_count() or 4)
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(STATIC_DIR, exist_ok=True)
+
+# Thread-safe data storage with TTL
+class DataStore:
+    """Thread-safe storage for uploaded data and generated schedules"""
+    
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.data = {
+            "students": pd.DataFrame(),
+            "courses": pd.DataFrame(),
+            "faculty": pd.DataFrame(),
+            "halls": pd.DataFrame()
+        }
+        self.schedules = {}
+    
+    async def set_dataframe(self, key: str, df: pd.DataFrame):
+        async with self.lock:
+            self.data[key] = df
+            logger.info(f"Updated {key} dataframe: {len(df)} rows")
+    
+    async def get_dataframe(self, key: str) -> pd.DataFrame:
+        async with self.lock:
+            return self.data.get(key, pd.DataFrame()).copy()
+    
+    async def set_schedule(self, schedule_id: str, schedule_data: dict):
+        async with self.lock:
+            schedule_data['created_at'] = datetime.now()
+            schedule_data['expires_at'] = datetime.now() + timedelta(hours=SCHEDULE_TTL_HOURS)
+            self.schedules[schedule_id] = schedule_data
+            logger.info(f"Stored schedule {schedule_id}")
+    
+    async def get_schedule(self, schedule_id: str) -> Optional[dict]:
+        async with self.lock:
+            if schedule_id in self.schedules:
+                schedule = self.schedules[schedule_id]
+                if datetime.now() < schedule['expires_at']:
+                    return schedule
+                else:
+                    del self.schedules[schedule_id]
+                    logger.info(f"Expired schedule {schedule_id} removed")
+            return None
+    
+    async def cleanup_expired_schedules(self):
+        """Remove expired schedules"""
+        async with self.lock:
+            now = datetime.now()
+            expired = [sid for sid, data in self.schedules.items() 
+                      if now >= data['expires_at']]
+            for sid in expired:
+                del self.schedules[sid]
+            if expired:
+                logger.info(f"Cleaned up {len(expired)} expired schedules")
+    
+    async def get_all_dataframes_status(self) -> dict:
+        async with self.lock:
+            return {
+                name: {
+                    "uploaded": not df.empty,
+                    "rows": len(df),
+                    "columns": list(df.columns) if not df.empty else []
+                }
+                for name, df in self.data.items()
+            }
+
+# Initialize data store
+data_store = DataStore()
+
+# Custom Exceptions
+class SchedulingError(Exception):
+    """Base exception for scheduling errors"""
+    pass
+
+class ValidationError(SchedulingError):
+    """Data validation error"""
+    pass
+
+class InsufficientCapacityError(SchedulingError):
+    """Not enough hall capacity"""
+    pass
+
+class FileUploadError(SchedulingError):
+    """File upload error"""
+    pass
+
+# ----------------------
+# Validation Functions
+# ----------------------
+def validate_file_upload(file: UploadFile) -> bytes:
+    """Validate uploaded file and return content"""
+    # Check extension
+    file_ext = os.path.splitext(file.filename)[1].lower()
+    if file_ext not in ALLOWED_EXTENSIONS:
+        raise FileUploadError(f"Invalid file type. Only {ALLOWED_EXTENSIONS} allowed")
+    
+    # Check MIME type
+    if file.content_type not in [
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.ms-excel'
+    ]:
+        raise FileUploadError(f"Invalid MIME type: {file.content_type}")
+    
+    return file.file.read()
+
+def validate_file_size(content: bytes) -> None:
+    """Validate file size"""
+    if len(content) > MAX_FILE_SIZE:
+        raise FileUploadError(f"File too large. Maximum size: {MAX_FILE_SIZE / (1024*1024):.1f}MB")
+    
+    if len(content) == 0:
+        raise FileUploadError("File is empty")
+
+def validate_dataframe(df: pd.DataFrame, required_columns: list, df_name: str) -> pd.DataFrame:
+    """Validate dataframe structure and content"""
+    # Strip whitespace from column names
+    df.columns = df.columns.str.strip()
+    
+    # Check for required columns
+    missing = [col for col in required_columns if col not in df.columns]
+    if missing:
+        raise ValidationError(f"{df_name}: Missing columns: {missing}")
+    
+    # Check for empty dataframe
+    if df.empty:
+        raise ValidationError(f"{df_name}: No data rows found")
+    
+    # Remove duplicate rows based on first column (ID column)
+    id_col = required_columns[0]
+    before_count = len(df)
+    df = df.drop_duplicates(subset=[id_col], keep='first')
+    after_count = len(df)
+    
+    if before_count != after_count:
+        logger.warning(f"{df_name}: Removed {before_count - after_count} duplicate rows")
+    
+    # Check for null values in required columns
+    null_counts = df[required_columns].isnull().sum()
+    if null_counts.any():
+        null_cols = null_counts[null_counts > 0].to_dict()
+        raise ValidationError(f"{df_name}: Null values found: {null_cols}")
+    
+    return df
+
+def validate_students_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Additional validation for students data"""
+    df = validate_dataframe(df, ["Student_ID", "Name", "Registered_Course_Codes"], "Students")
+    
+    # Ensure Student_ID is string
+    df['Student_ID'] = df['Student_ID'].astype(str).str.strip()
+    df['Name'] = df['Name'].astype(str).str.strip()
+    
+    # Check for invalid IDs
+    if df['Student_ID'].str.len().min() == 0:
+        raise ValidationError("Students: Empty Student_ID values found")
+    
+    return df
+
+def validate_courses_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Additional validation for courses data"""
+    df = validate_dataframe(df, ["Course_Code", "Enrolled_Student_Count"], "Courses")
+    
+    df['Course_Code'] = df['Course_Code'].astype(str).str.strip()
+    df['Enrolled_Student_Count'] = pd.to_numeric(
+        df['Enrolled_Student_Count'], 
+        errors='coerce'
+    ).fillna(0).astype(int)
+    
+    # Check for negative enrollments
+    if (df['Enrolled_Student_Count'] < 0).any():
+        raise ValidationError("Courses: Negative enrollment counts found")
+    
+    return df
+
+def validate_halls_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Additional validation for halls data"""
+    df = validate_dataframe(df, ["Hall_ID", "Capacity"], "Halls")
+    
+    df['Hall_ID'] = df['Hall_ID'].astype(str).str.strip()
+    df['Capacity'] = pd.to_numeric(df['Capacity'], errors='coerce').fillna(0).astype(int)
+    
+    if (df['Capacity'] <= 0).any():
+        raise ValidationError("Halls: Invalid capacity values (must be > 0)")
+    
+    return df
+
+def validate_faculty_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Additional validation for faculty data"""
+    df = validate_dataframe(df, ["Faculty_ID"], "Faculty")
+    df['Faculty_ID'] = df['Faculty_ID'].astype(str).str.strip()
+    return df
+
+# ----------------------
+# Helper Functions
+# ----------------------
+def secure_filename(original_filename: str, prefix: str) -> str:
+    """Generate secure filename with UUID"""
+    ext = os.path.splitext(original_filename)[1]
+    return f"{prefix}_{uuid.uuid4()}{ext}"
+
+def validate_path_security(filepath: str, base_dir: str) -> str:
+    """Ensure filepath is within base directory (prevent path traversal)"""
+    abs_filepath = os.path.abspath(filepath)
+    abs_base_dir = os.path.abspath(base_dir)
+    
+    if not abs_filepath.startswith(abs_base_dir):
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    return abs_filepath
+
+async def save_upload_file(content: bytes, filename: str) -> str:
+    """Save uploaded file content securely"""
+    filepath = os.path.join(UPLOAD_DIR, filename)
+    filepath = validate_path_security(filepath, UPLOAD_DIR)
+    
+    with open(filepath, 'wb') as f:
+        f.write(content)
+    
+    return filepath
+
+# ----------------------
+# Upload endpoints
+# ----------------------
+@router.post("/upload/students/")
+async def upload_students(file: UploadFile = File(...)):
+    """Upload students data from Excel file"""
+    try:
+        logger.info(f"Uploading students file: {file.filename}")
+        
+        # Validate and read file
+        content = validate_file_upload(file)
+        validate_file_size(content)
+        
+        # Save file
+        filename = secure_filename(file.filename, "students")
+        filepath = await save_upload_file(content, filename)
+        
+        # Read and validate Excel
+        try:
+            df = pd.read_excel(filepath)
+        except Exception as e:
+            raise FileUploadError(f"Failed to read Excel file: {str(e)}")
+        
+        df = validate_students_dataframe(df)
+        
+        # Store in data store
+        await data_store.set_dataframe("students", df)
+        
+        return {
+            "success": True,
+            "message": "Students uploaded successfully",
+            "rows": len(df),
+            "columns": list(df.columns)
+        }
+        
+    except (FileUploadError, ValidationError) as e:
+        logger.error(f"Upload validation failed: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    
+    except Exception as e:
+        logger.error(f"Upload failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Internal server error. Please contact support.")
+
+@router.post("/upload/courses/")
+async def upload_courses(file: UploadFile = File(...)):
+    """Upload courses data from Excel file"""
+    try:
+        logger.info(f"Uploading courses file: {file.filename}")
+        
+        content = validate_file_upload(file)
+        validate_file_size(content)
+        
+        filename = secure_filename(file.filename, "courses")
+        filepath = await save_upload_file(content, filename)
+        
+        try:
+            df = pd.read_excel(filepath)
+        except Exception as e:
+            raise FileUploadError(f"Failed to read Excel file: {str(e)}")
+        
+        df = validate_courses_dataframe(df)
+        await data_store.set_dataframe("courses", df)
+        
+        return {
+            "success": True,
+            "message": "Courses uploaded successfully",
+            "rows": len(df),
+            "columns": list(df.columns)
+        }
+        
+    except (FileUploadError, ValidationError) as e:
+        logger.error(f"Upload validation failed: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    
+    except Exception as e:
+        logger.error(f"Upload failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Internal server error. Please contact support.")
+
+@router.post("/upload/faculty/")
+async def upload_faculty(file: UploadFile = File(...)):
+    """Upload faculty data from Excel file"""
+    try:
+        logger.info(f"Uploading faculty file: {file.filename}")
+        
+        content = validate_file_upload(file)
+        validate_file_size(content)
+        
+        filename = secure_filename(file.filename, "faculty")
+        filepath = await save_upload_file(content, filename)
+        
+        try:
+            df = pd.read_excel(filepath)
+        except Exception as e:
+            raise FileUploadError(f"Failed to read Excel file: {str(e)}")
+        
+        df = validate_faculty_dataframe(df)
+        await data_store.set_dataframe("faculty", df)
+        
+        return {
+            "success": True,
+            "message": "Faculty uploaded successfully",
+            "rows": len(df),
+            "columns": list(df.columns)
+        }
+        
+    except (FileUploadError, ValidationError) as e:
+        logger.error(f"Upload validation failed: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    
+    except Exception as e:
+        logger.error(f"Upload failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Internal server error. Please contact support.")
+
+@router.post("/upload/halls/")
+async def upload_halls(file: UploadFile = File(...)):
+    """Upload halls data from Excel file"""
+    try:
+        logger.info(f"Uploading halls file: {file.filename}")
+        
+        content = validate_file_upload(file)
+        validate_file_size(content)
+        
+        filename = secure_filename(file.filename, "halls")
+        filepath = await save_upload_file(content, filename)
+        
+        try:
+            df = pd.read_excel(filepath)
+        except Exception as e:
+            raise FileUploadError(f"Failed to read Excel file: {str(e)}")
+        
+        df = validate_halls_dataframe(df)
+        await data_store.set_dataframe("halls", df)
+        
+        return {
+            "success": True,
+            "message": "Halls uploaded successfully",
+            "rows": len(df),
+            "columns": list(df.columns)
+        }
+        
+    except (FileUploadError, ValidationError) as e:
+        logger.error(f"Upload validation failed: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    
+    except Exception as e:
+        logger.error(f"Upload failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Internal server error. Please contact support.")
+
+# ----------------------
+# Seating helpers (OPTIMIZED)
+# ----------------------
+def generate_seating_arrangement(
+    hall_id: str, 
+    student_ids: List[str], 
+    hall_capacity: int,
+    seed: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Generate seating arrangement with reproducible randomization.
+    3 columns, dynamic rows, 2 students per column per row (6 seats/row).
+    """
+    # Create reproducible shuffle using seed
+    if seed is None:
+        seed = hashlib.md5(f"{hall_id}_{datetime.now().isoformat()}".encode()).hexdigest()
+    
+    rng = random.Random(seed)
+    shuffled_students = student_ids.copy()
+    rng.shuffle(shuffled_students)
+
+    total_seats_needed = len(shuffled_students)
+    if total_seats_needed > hall_capacity:
+        shuffled_students = shuffled_students[:hall_capacity]
+        total_seats_needed = hall_capacity
+        logger.warning(f"Hall {hall_id}: Trimmed {len(student_ids) - hall_capacity} students over capacity")
+
+    rows_needed = math.ceil(total_seats_needed / 6)
+    max_rows = min(rows_needed, 12)
+
+    seating = {
+        "hall_id": hall_id,
+        "total_students": total_seats_needed,
+        "total_seats": hall_capacity,
+        "utilization_percentage": round((total_seats_needed / hall_capacity) * 100, 1) if hall_capacity else 0,
+        "layout": {
+            "columns": 3,
+            "rows": max_rows,
+            "seats_per_row": 6,
+            "total_seats": max_rows * 6
+        },
+        "arrangement": {},
+        "student_positions": {},
+        "seed": seed
+    }
+
+    student_index = 0
+    for row in range(1, seating["layout"]["rows"] + 1):
+        row_arrangement = {}
+        for col in range(1, 4):
+            col_name = f"COL{col}"
+            left_seat = None
+            right_seat = None
+
+            if student_index < len(shuffled_students):
+                left_seat = shuffled_students[student_index]
+                seating["student_positions"][left_seat] = {
+                    "row": row,
+                    "column": col,
+                    "position": "left",
+                    "seat_number": f"R{row}C{col}L"
+                }
+                student_index += 1
+
+            if student_index < len(shuffled_students):
+                right_seat = shuffled_students[student_index]
+                seating["student_positions"][right_seat] = {
+                    "row": row,
+                    "column": col,
+                    "position": "right",
+                    "seat_number": f"R{row}C{col}R"
+                }
+                student_index += 1
+
+            row_arrangement[col_name] = {"left": left_seat, "right": right_seat}
+
+        seating["arrangement"][f"Row{row}"] = row_arrangement
+
+    return seating
+
+def interleave_students_across_courses(
+    course_list: List[str], 
+    students_by_course: Dict[str, List[str]], 
+    hall_capacity: int
+) -> List[str]:
+    """
+    Round-robin interleave students from multiple courses (OPTIMIZED with deque).
+    Returns combined list of student_ids (length <= hall_capacity).
+    """
+    # Use deque for O(1) popleft instead of list.pop(0) which is O(n)
+    queues = [deque(students_by_course.get(c, [])) for c in course_list]
+    combined = []
+    
+    while any(queues) and len(combined) < hall_capacity:
+        for q in queues:
+            if q and len(combined) < hall_capacity:
+                combined.append(q.popleft())  # O(1) operation
+    
+    return combined
+
+# ----------------------
+# PDF generation (seating & admit)
+# ----------------------
+def generate_detailed_seating_plan_pdf(seating_data: Dict[str, Any], exam_info: Dict[str, Any]) -> str:
+    """Generate detailed seating plan PDF"""
+    safe_date = exam_info['date'].replace('-', '')
+    safe_slot = exam_info['slot'].replace(':', '').replace(' ', '').replace('-', '')
+    pdf_filename = f"seating_plan_{exam_info['hall']}_{safe_date}_{safe_slot}_{uuid.uuid4().hex[:8]}.pdf"
+    pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+    pdf_path = validate_path_security(pdf_path, STATIC_DIR)
+
+    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+    styles = getSampleStyleSheet()
+    elements = []
+
+    title_style = styles['Title']
+    title_style.alignment = 1
+    elements.append(Paragraph("EXAM SEATING PLAN", title_style))
+    elements.append(Spacer(1, 0.1 * inch))
+
+    info_style = styles['Normal']
+    info_style.alignment = 1
+    elements.append(Paragraph(f"<b>Course:</b> {exam_info['course']}", info_style))
+    elements.append(Paragraph(f"<b>Date:</b> {exam_info['date']} | <b>Slot:</b> {exam_info['slot']}", info_style))
+    elements.append(Paragraph(f"<b>Hall:</b> {exam_info['hall']} | <b>Invigilator:</b> {exam_info.get('invigilator','N/A')}", info_style))
+    elements.append(Paragraph(f"<b>Total Students:</b> {seating_data.get('total_students',0)} | <b>Capacity Utilization:</b> {seating_data.get('utilization_percentage',0)}%", info_style))
+    elements.append(Spacer(1, 0.3 * inch))
+
+    elements.append(Paragraph("SEATING ARRANGEMENT LAYOUT", styles['Heading2']))
+    elements.append(Spacer(1, 0.2 * inch))
+
+    table_data = []
+    header_row = ["Row ↓", "COL1 (Window Side)", "COL2 (Center)", "COL3 (Door Side)"]
+    table_data.append(header_row)
+
+    for row_name, row_data in seating_data.get("arrangement", {}).items():
+        row_num = row_name.replace("Row", "")
+        left_line = [f"Row {row_num}"]
+        right_line = [""]
+        for col in ["COL1", "COL2", "COL3"]:
+            seats = row_data[col]
+            left_display = seats["left"] if seats["left"] else "─────"
+            right_display = seats["right"] if seats["right"] else "─────"
+            left_line.append(left_display)
+            right_line.append(right_display)
+        table_data.append(left_line)
+        table_data.append(right_line)
+        table_data.append(["", "─────────", "─────────", "─────────"])
+
+    if table_data and table_data[-1][0] == "":
+        table_data.pop()
+
+    table = Table(table_data, colWidths=[1*inch, 2.2*inch, 2.2*inch, 2.2*inch])
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 11),
+        ('BOTTOMPADDING', (0, 0), (-1, 0), 10),
+        ('BACKGROUND', (0, 1), (0, -1), colors.HexColor("#34495e")),
+        ('TEXTCOLOR', (0, 1), (0, -1), colors.whitesmoke),
+        ('FONTNAME', (0, 1), (0, -1), 'Helvetica-Bold'),
+        ('BACKGROUND', (1, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+        ('FONTNAME', (1, 1), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (1, 1), (-1, -1), 9),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TEXTCOLOR', (1, 1), (-1, -1), colors.black),
+    ]))
+
+    elements.append(table)
+    elements.append(Spacer(1, 0.3 * inch))
+
+    elements.append(Paragraph("ROOM ORIENTATION", styles['Heading3']))
+    orientation_text = [
+        "• COL1: Window Side",
+        "• COL2: Center Aisle",
+        "• COL3: Door Side",
+        "• Each row shows Left (inner) and Right (outer) seating positions",
+        "• Empty seats marked with ─────"
+    ]
+    for text in orientation_text:
+        elements.append(Paragraph(text, styles['Normal']))
+
+    elements.append(Spacer(1, 0.2 * inch))
+
+    footer_style = styles['Normal']
+    footer_style.alignment = 1
+    footer_style.fontSize = 8
+    footer_style.textColor = colors.grey
+    elements.append(Paragraph("Generated by Automated Exam Timetable & Seating System", footer_style))
+    elements.append(Paragraph(f"Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M')}", footer_style))
+
+    doc.build(elements)
+    logger.info(f"Generated seating plan PDF: {pdf_filename}")
+    return pdf_filename
+
+def generate_student_admit_card(
+    student_id: str, 
+    student_name: str, 
+    exam_schedule: List[Dict], 
+    seating_data: Dict
+) -> str:
+    """Generate student admit card PDF"""
+    pdf_filename = f"admit_card_{student_id}_{uuid.uuid4().hex[:8]}.pdf"
+    pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+    pdf_path = validate_path_security(pdf_path, STATIC_DIR)
+
+    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+    styles = getSampleStyleSheet()
+    elements = []
+
+    title_style = styles['Title']
+    title_style.alignment = 1
+    elements.append(Paragraph("EXAM ADMIT CARD", title_style))
+    elements.append(Spacer(1, 0.2 * inch))
+
+    elements.append(Paragraph("STUDENT INFORMATION", styles['Heading2']))
+    info_data = [
+        ["Student ID:", student_id],
+        ["Student Name:", student_name],
+        ["Academic Year:", "2024-2025"],
+        ["Generated On:", datetime.now().strftime("%Y-%m-%d %H:%M")]
+    ]
+    info_table = Table(info_data, colWidths=[2*inch, 4*inch])
+    info_table.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('GRID', (0, 0), (-1, -1), 1, colors.black),
+        ('BACKGROUND', (0, 0), (0, -1), colors.HexColor("#ecf0f1")),
+    ]))
+    elements.append(info_table)
+    elements.append(Spacer(1, 0.3 * inch))
+
+    elements.append(Paragraph("EXAM SCHEDULE", styles['Heading2']))
+    schedule_data = [["Date", "Course", "Time", "Hall", "Seat Number"]]
+    student_position = seating_data.get("student_positions", {}).get(student_id, {})
+    seat_number = student_position.get("seat_number", "Not Assigned")
+
+    for exam in exam_schedule:
+        if student_id in seating_data.get("student_positions", {}):
+            schedule_data.append([
+                exam["date"],
+                exam["course"],
+                exam["slot"],
+                exam["hall"],
+                seat_number
+            ])
+
+    schedule_table = Table(schedule_data, repeatRows=1)
+    schedule_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor("#f8f9fa")),
+        ('GRID', (0, 0), (-1, -1), 1, colors.black),
+    ]))
+    elements.append(schedule_table)
+
+    elements.append(Spacer(1, 0.3 * inch))
+    elements.append(Paragraph("EXAMINATION INSTRUCTIONS", styles['Heading2']))
+    instructions = [
+        "1. Carry this admit card and institute ID to the exam hall",
+        "2. Reach the exam hall 30 minutes before the scheduled time",
+        "3. Occupy only the assigned seat mentioned above",
+        "4. Follow all instructions given by the invigilator",
+        "5. Mobile phones and electronic devices are strictly prohibited",
+        "6. Any form of malpractice will lead to severe consequences"
+    ]
+    for instruction in instructions:
+        elements.append(Paragraph(instruction, styles['Normal']))
+
+    elements.append(Spacer(1, 0.3 * inch))
+    footer_style = styles['Normal']
+    footer_style.alignment = 1
+    footer_style.fontSize = 8
+    elements.append(Paragraph("This is a computer generated document. No signature required.", footer_style))
+
+    doc.build(elements)
+    logger.info(f"Generated admit card PDF: {pdf_filename}")
+    return pdf_filename
+
+# ----------------------
+# Solver function (extracted for async execution)
+# ----------------------
+def solve_schedule_sync(
+    courses: List[str],
+    students_per_course: Dict[str, int],
+    halls: List[str],
+    hall_capacities: Dict[str, int],
+    faculties: List[str],
+    days: List,
+    slots_per_day: int
+) -> tuple:
+    """Synchronous CP-SAT solver (runs in thread pool)"""
+    logger.info(f"Starting CP-SAT solver: {len(courses)} courses, {len(halls)} halls, {len(days)} days")
+    
+    model = cp_model.CpModel()
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = SOLVER_TIMEOUT_SECONDS
+    solver.parameters.num_search_workers = SOLVER_WORKERS
+
+    # --------------------------------------------------
+    # Create assignment variables
+    # --------------------------------------------------
+    assignments = {}
+    days_shuffled = days.copy()
+    random.shuffle(days_shuffled)  # randomize to break symmetry
+    
+    for c in courses:
+        for d in days_shuffled:
+            for s in range(slots_per_day):
+                for h in halls:
+                    for f in faculties:
+                        var_name = f"a_{c}_{d}_{s}_{h}_{f}"
+                        assignments[(c, d, s, h, f)] = model.NewBoolVar(var_name)
+
+    # --------------------------------------------------
+    # Constraint 1: Each course scheduled exactly once
+    # --------------------------------------------------
+    for c in courses:
+        model.Add(
+            sum(assignments[(c, d, s, h, f)]
+                for d in days
+                for s in range(slots_per_day)
+                for h in halls
+                for f in faculties) == 1
+        )
+
+    # --------------------------------------------------
+    # Constraint 2: Hall capacity (90% buffer)
+    # --------------------------------------------------
+    for d in days:
+        for s in range(slots_per_day):
+            for h in halls:
+                capacity_expr = [
+                    assignments[(c, d, s, h, f)] * students_per_course.get(c, 0)
+                    for c in courses
+                    for f in faculties
+                ]
+                if capacity_expr:
+                    model.Add(sum(capacity_expr) <= int(hall_capacities.get(h, 0) * 0.9))
+
+    # --------------------------------------------------
+    # Constraint 3: Faculty cannot invigilate 2 exams in same slot
+    # --------------------------------------------------
+    for d in days:
+        for s in range(slots_per_day):
+            for f in faculties:
+                model.Add(
+                    sum(assignments[(c, d, s, h, f)]
+                        for c in courses
+                        for h in halls) <= 1
+                )
+
+    # --------------------------------------------------
+    # Constraint 4: Large courses avoid multiple halls/slots
+    # --------------------------------------------------
+    large_courses = [c for c in courses if students_per_course.get(c, 0) > 100]
+    for c in large_courses:
+        for d in days:
+            for h in halls:
+                model.Add(
+                    sum(assignments[(c, d, s, h, f)]
+                        for s in range(slots_per_day)
+                        for f in faculties) <= 1
+                )
+
+    # ==================================================================
+    #            🔥 NEW OPTIMIZATION: Balanced Distribution
+    # ==================================================================
+
+    # course_day[c, d] = 1 if course c occurs on day d
+    course_day = {}
+    for c in courses:
+        for d in days:
+            b = model.NewBoolVar(f"course_{c}_on_{d}")
+            model.Add(
+                sum(assignments[(c, d, s, h, f)]
+                    for s in range(slots_per_day)
+                    for h in halls
+                    for f in faculties) == b
+            )
+            course_day[(c, d)] = b
+
+    # Count exams per day
+    day_exam_count = {}
+    for d in days:
+        count = model.NewIntVar(0, len(courses), f"exam_count_{d}")
+        model.Add(count == sum(course_day[(c, d)] for c in courses))
+        day_exam_count[d] = count
+
+    # ----------------------------------------
+    # Objective 1: minimize days with ≥2 exams
+    # ----------------------------------------
+    day_ge_2 = {}
+    for d in days:
+        b2 = model.NewBoolVar(f"day_ge_2_{d}")
+        model.Add(day_exam_count[d] >= 2).OnlyEnforceIf(b2)
+        model.Add(day_exam_count[d] < 2).OnlyEnforceIf(b2.Not())
+        day_ge_2[d] = b2
+
+    # ----------------------------------------
+    # Objective 2: minimize imbalance (max - min)
+    # ----------------------------------------
+    max_exams = model.NewIntVar(0, len(courses), "max_exams")
+    min_exams = model.NewIntVar(0, len(courses), "min_exams")
+
+    model.AddMaxEquality(max_exams, [day_exam_count[d] for d in days])
+    model.AddMinEquality(min_exams, [day_exam_count[d] for d in days])
+
+    imbalance = model.NewIntVar(0, len(courses), "imbalance")
+    model.Add(imbalance == max_exams - min_exams)
+
+    # ----------------------------------------
+    # Objective 3: minimize variance (smoothness)
+    # ----------------------------------------
+    target = 1  # prefer ~1 exam/day
+    variance_terms = []
+
+    for d in days:
+        diff = model.NewIntVar(-len(courses), len(courses), f"diff_{d}")
+        sq = model.NewIntVar(0, len(courses)**2, f"squared_{d}")
+
+        model.Add(diff == day_exam_count[d] - target)
+        model.AddMultiplicationEquality(sq, [diff, diff])
+        variance_terms.append(sq)
+
+    # ----------------------------------------
+    # Combined Weighted Soft Objective
+    # ----------------------------------------
+    model.Minimize(
+        1000 * sum(day_ge_2[d] for d in days) +   # Strong: avoid ≥2 exam days
+        50 * imbalance +                          # Med: equalize distribution
+        1 * sum(variance_terms)                   # Soft: smooth variance
+    )
+
+    # --------------------------------------------------
+    # Solve
+    # --------------------------------------------------
+    logger.info("Solving CP-SAT model...")
+    status = solver.Solve(model)
+
+    logger.info(
+        f"Solver status: {solver.StatusName(status)}, Wall time: {solver.WallTime():.2f}s"
+    )
+
+    return status, solver, assignments
+
+# ----------------------
+# Main generate-preview endpoint (ASYNC with background processing)
+# ----------------------
+@router.post("/generate-preview/")
+async def generate_preview(
+    background_tasks: BackgroundTasks,
+    start_date: str = Form(...), 
+    end_date: str = Form(...)
+):
+    """Generate exam timetable preview (queues background task)"""
+    try:
+        logger.info(f"Received timetable generation request: {start_date} to {end_date}")
+        
+        # Validate all files uploaded
+        status = await data_store.get_all_dataframes_status()
+        missing_files = [name for name, info in status.items() if not info["uploaded"]]
+        if missing_files:
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Missing uploaded files: {', '.join(missing_files)}. Please upload all required files first."
+            )
+        
+        # Validate dates
+        try:
+            start = datetime.strptime(start_date, "%Y-%m-%d").date()
+            end = datetime.strptime(end_date, "%Y-%m-%d").date()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid date format: {str(e)}")
+        
+        if start > end:
+            raise HTTPException(status_code=400, detail="Start date must be before or equal to end date")
+        
+        if (end - start).days > 60:
+            raise HTTPException(status_code=400, detail="Date range cannot exceed 60 days")
+        
+        # Generate unique schedule ID
+        schedule_id = f"schedule_{uuid.uuid4()}"
+        
+        # Queue background task for async processing
+        background_tasks.add_task(
+            generate_schedule_background,
+            schedule_id,
+            start_date,
+            end_date
+        )
+        
+        # Store placeholder
+        await data_store.set_schedule(schedule_id, {
+            "status": "processing",
+            "start_date": start_date,
+            "end_date": end_date,
+            "message": "Schedule generation in progress..."
+        })
+        
+        return JSONResponse(content={
+            "success": True,
+            "schedule_id": schedule_id,
+            "status": "processing",
+            "message": "Timetable generation started. Check status using /admin/schedule-status/{schedule_id}",
+            "check_status_url": f"/admin/schedule-status/{schedule_id}"
+        })
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to queue generation: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+async def generate_schedule_background(schedule_id: str, start_date: str, end_date: str):
+    """Background task for schedule generation"""
+    try:
+        logger.info(f"Background generation started: {schedule_id}")
+        
+        # Get data
+        students_df = await data_store.get_dataframe("students")
+        courses_df = await data_store.get_dataframe("courses")
+        halls_df = await data_store.get_dataframe("halls")
+        faculty_df = await data_store.get_dataframe("faculty")
+        
+        # Parse dates
+        start = datetime.strptime(start_date, "%Y-%m-%d").date()
+        end = datetime.strptime(end_date, "%Y-%m-%d").date()
+        days = [(start + timedelta(days=i)) for i in range((end - start).days + 1)]
+        slots_per_day = 3
+        
+        # Prepare data
+        courses = courses_df["Course_Code"].astype(str).tolist()
+        students_per_course = dict(zip(
+            courses_df["Course_Code"].astype(str),
+            courses_df["Enrolled_Student_Count"].fillna(0).astype(int)
+        ))
+        
+        halls = halls_df["Hall_ID"].astype(str).tolist()
+        hall_capacities = dict(zip(
+            halls_df["Hall_ID"].astype(str),
+            halls_df["Capacity"].fillna(0).astype(int)
+        ))
+        
+        faculties = faculty_df["Faculty_ID"].astype(str).tolist()
+        
+        # Check capacity
+        total_student_slots = sum(students_per_course.values())
+        total_hall_capacity = sum(hall_capacities.values()) * len(days) * slots_per_day
+        if total_student_slots > total_hall_capacity * 0.8:
+            raise InsufficientCapacityError(
+                f"Insufficient hall capacity. Need {total_student_slots} slots, have {total_hall_capacity}"
+            )
+        
+        # Run solver in thread pool (non-blocking)
+        loop = asyncio.get_event_loop()
+        status, solver, assignments = await loop.run_in_executor(
+            None,
+            solve_schedule_sync,
+            courses,
+            students_per_course,
+            halls,
+            hall_capacities,
+            faculties,
+            days,
+            slots_per_day
+        )
+        
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            raise SchedulingError(
+                "No feasible schedule found. Try: increasing date range, adding more halls, or reducing enrollments."
+            )
+        
+        # Build schedule
+        schedule = []
+        slot_names = {
+            0: "9:00 AM - 12:00 PM", 
+            1: "2:00 PM - 5:00 PM", 
+            2: "6:00 PM - 9:00 PM"
+        }
+        scheduled_courses = set()
+        
+        for (c, d, s, h, f), var in assignments.items():
+            if solver.Value(var):
+                schedule.append({
+                    "date": str(d),
+                    "course": c,
+                    "hall": h,
+                    "invigilator": f,
+                    "slot": slot_names.get(s, f"Slot {s+1}"),
+                    "students": students_per_course.get(c, 0),
+                    "slot_index": s
+                })
+                scheduled_courses.add(c)
+        
+        unscheduled = set(courses) - scheduled_courses
+        if unscheduled:
+            raise SchedulingError(f"Could not schedule courses: {', '.join(list(unscheduled)[:5])}")
+        
+        # Generate seating arrangements
+        students_by_course = {}
+        student_details = {}
+        
+        for course in courses:
+            course_students_df = students_df[
+                students_df['Registered_Course_Codes'].astype(str).str.contains(course, na=False)
+            ]
+            course_students = course_students_df['Student_ID'].astype(str).tolist()
+            students_by_course[course] = course_students
+            
+            for _, student in course_students_df.iterrows():
+                sid = str(student['Student_ID'])
+                student_details[sid] = {
+                    'name': student.get('Name', 'Unknown'),
+                    'course': course
+                }
+        
+        # Map hall-slot combinations
+        hall_slot_map: Dict[Any, List[int]] = {}
+        for idx, item in enumerate(schedule):
+            key = (item["date"], item["slot_index"], item["hall"])
+            hall_slot_map.setdefault(key, []).append(idx)
+        
+        # Generate seating for each hall-slot
+        for key, exam_indices in hall_slot_map.items():
+            date, slot_index, hall = key
+            hall_capacity = hall_capacities.get(hall, 0)
+            courses_in_slot = [schedule[i]["course"] for i in exam_indices]
+            
+            course_students_map = {}
+            for c in courses_in_slot:
+                lst = students_by_course.get(c, [])
+                if not lst:
+                    cnt = students_per_course.get(c, 0)
+                    lst = [f"{c}_STU{i:03d}" for i in range(1, cnt + 1)]
+                    for sid in lst:
+                        student_details.setdefault(sid, {
+                            'name': f"Student {sid}",
+                            'course': c
+                        })
+                course_students_map[c] = lst
+            
+            # Interleave students
+            combined_students = interleave_students_across_courses(
+                courses_in_slot, 
+                course_students_map, 
+                hall_capacity
+            )
+            
+            try:
+                combined_seating = generate_seating_arrangement(
+                    hall, 
+                    combined_students, 
+                    hall_capacity,
+                    seed=f"{schedule_id}_{date}_{slot_index}_{hall}"
+                )
+            except Exception as e:
+                logger.error(f"Seating generation failed: {e}")
+                combined_seating = None
+            
+            # Attach seating to schedule items
+            if combined_seating:
+                for i in exam_indices:
+                    c = schedule[i]["course"]
+                    seats_for_course = {
+                        'student_positions': {},
+                        'arrangement': combined_seating.get('arrangement', {}),
+                        'hall_id': hall,
+                        'total_students': 0,
+                        'total_seats': hall_capacity,
+                        'utilization_percentage': 0
+                    }
+                    
+                    for sid, pos in combined_seating.get("student_positions", {}).items():
+                        owner_course = student_details.get(sid, {}).get('course')
+                        if owner_course == c or sid.startswith(f"{c}_STU"):
+                            seats_for_course['student_positions'][sid] = pos
+                    
+                    seats_for_course['total_students'] = len(seats_for_course['student_positions'])
+                    if hall_capacity > 0:
+                        seats_for_course['utilization_percentage'] = round(
+                            (seats_for_course['total_students'] / hall_capacity) * 100, 1
+                        )
+                    
+                    schedule[i]['combined_seating'] = combined_seating
+                    schedule[i]['seating_arrangement'] = seats_for_course
+                    schedule[i]['student_details'] = {
+                        sid: student_details.get(sid, {}) 
+                        for sid in course_students_map.get(c, [])
+                    }
+        
+        # Calculate statistics
+        statistics = {
+            "total_exams": len(schedule),
+            "exam_days": len(set(item["date"] for item in schedule)),
+            "unique_courses": len(scheduled_courses),
+            "total_students": sum(item["students"] for item in schedule),
+            "halls_used": len(set(item["hall"] for item in schedule)),
+            "faculty_assigned": len(set(item["invigilator"] for item in schedule)),
+            "hall_utilization": round(
+                (sum(item["students"] for item in schedule) / total_hall_capacity) * 100, 1
+            ) if total_hall_capacity > 0 else 0,
+            "solver_time_seconds": round(solver.WallTime(), 2)
+        }
+        
+        # Store completed schedule
+        await data_store.set_schedule(schedule_id, {
+            "status": "completed",
+            "schedule": schedule,
+            "start_date": start_date,
+            "end_date": end_date,
+            "students_by_course": students_by_course,
+            "student_details": student_details,
+            "statistics": statistics
+        })
+        
+        logger.info(f"Schedule generation completed: {schedule_id}")
+        
+    except (SchedulingError, InsufficientCapacityError) as e:
+        logger.error(f"Scheduling failed: {str(e)}")
+        await data_store.set_schedule(schedule_id, {
+            "status": "failed",
+            "error": str(e),
+            "start_date": start_date,
+            "end_date": end_date
+        })
+    
+    except Exception as e:
+        logger.error(f"Unexpected error: {traceback.format_exc()}")
+        await data_store.set_schedule(schedule_id, {
+            "status": "failed",
+            "error": "Internal error during generation",
+            "start_date": start_date,
+            "end_date": end_date
+        })
+
+# ----------------------
+# Status check endpoint
+# ----------------------
+@router.get("/schedule-status/{schedule_id}")
+async def get_schedule_status(schedule_id: str):
+    """Check status of schedule generation"""
+    schedule_data = await data_store.get_schedule(schedule_id)
+    
+    if not schedule_data:
+        raise HTTPException(status_code=404, detail="Schedule not found or expired")
+    
+    response = {
+        "success": True,
+        "schedule_id": schedule_id,
+        "status": schedule_data.get("status"),
+        "start_date": schedule_data.get("start_date"),
+        "end_date": schedule_data.get("end_date")
+    }
+    
+    if schedule_data.get("status") == "completed":
+        response["statistics"] = schedule_data.get("statistics", {})
+        response["preview"] = schedule_data.get("schedule", [])
+        response["message"] = "Schedule generation completed successfully"
+    elif schedule_data.get("status") == "processing":
+        response["message"] = "Schedule generation in progress..."
+    elif schedule_data.get("status") == "failed":
+        response["error"] = schedule_data.get("error", "Unknown error")
+        response["message"] = "Schedule generation failed"
+    
+    return response
+
+# ----------------------
+# Admit card download
+# ----------------------
+@router.post("/download-admit-card/")
+async def download_admit_card(schedule_id: str = Form(...), student_id: str = Form(...)):
+    """Download admit card for a student"""
+    try:
+        schedule_data = await data_store.get_schedule(schedule_id)
+        if not schedule_data:
+            raise HTTPException(status_code=404, detail="Schedule not found or expired")
+        
+        if schedule_data.get("status") != "completed":
+            raise HTTPException(status_code=400, detail="Schedule generation not completed yet")
+        
+        schedule = schedule_data["schedule"]
+        student_details = schedule_data["student_details"]
+        
+        # Find exams for this student
+        student_exams = []
+        seating_for_student = None
+        
+        for exam in schedule:
+            cs = exam.get("combined_seating") or exam.get("seating_arrangement")
+            if cs and student_id in cs.get("student_positions", {}):
+                student_exams.append(exam)
+                seating_for_student = cs
+        
+        if not student_exams:
+            raise HTTPException(
+                status_code=404, 
+                detail=f"Student {student_id} not found in any exam or no seating assigned"
+            )
+        
+        student_info = student_details.get(student_id, {})
+        student_name = student_info.get('name', 'Unknown')
+        
+        pdf_filename = generate_student_admit_card(
+            student_id, 
+            student_name, 
+            student_exams, 
+            seating_for_student
+        )
+        
+        pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+        pdf_path = validate_path_security(pdf_path, STATIC_DIR)
+        
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=pdf_filename,
+            headers={"Content-Disposition": f"attachment; filename={pdf_filename}"}
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Admit card generation failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Failed to generate admit card")
+
+# ----------------------
+# Download seating plan
+# ----------------------
+@router.post("/download-seating-plan/")
+async def download_seating_plan(schedule_id: str = Form(...), exam_index: int = Form(...)):
+    """Download seating plan for specific exam"""
+    try:
+        schedule_data = await data_store.get_schedule(schedule_id)
+        if not schedule_data:
+            raise HTTPException(status_code=404, detail="Schedule not found or expired")
+        
+        if schedule_data.get("status") != "completed":
+            raise HTTPException(status_code=400, detail="Schedule generation not completed yet")
+        
+        schedule = schedule_data["schedule"]
+        
+        if exam_index < 0 or exam_index >= len(schedule):
+            raise HTTPException(status_code=400, detail=f"Invalid exam index. Must be 0-{len(schedule)-1}")
+        
+        exam = schedule[exam_index]
+        seating = exam.get("combined_seating") or exam.get("seating_arrangement")
+        
+        if not seating:
+            raise HTTPException(status_code=400, detail="No seating arrangement available for this exam")
+        
+        pdf_filename = generate_detailed_seating_plan_pdf(seating, exam)
+        pdf_path = os.path.join(STATIC_DIR, pdf_filename)
+        pdf_path = validate_path_security(pdf_path, STATIC_DIR)
+        
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=pdf_filename,
+            headers={"Content-Disposition": f"attachment; filename={pdf_filename}"}
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Seating plan generation failed: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="Failed to generate seating plan")
+
+# ----------------------
+# Utility endpoints
+# ----------------------
+@router.get("/upload-status/")
+async def get_upload_status():
+    """Get status of all uploaded files"""
+    return await data_store.get_all_dataframes_status()
+
+@router.get("/debug-data/")
+async def debug_data():
+    """Get debug information about uploaded data"""
+    debug_info = {}
+    for name in ["students", "courses", "halls", "faculty"]:
+        df = await data_store.get_dataframe(name)
+        debug_info[name] = {
+            "uploaded": not df.empty,
+            "rows": len(df),
+            "columns": list(df.columns) if not df.empty else [],
+            "sample_data": df.head(3).to_dict('records') if not df.empty else []
+        }
+    return debug_info
+
+@router.post("/cleanup-expired/")
+async def cleanup_expired():
+    """Manually trigger cleanup of expired schedules"""
+    await data_store.cleanup_expired_schedules()
+    return {"success": True, "message": "Expired schedules cleaned up"}
+
+@router.get("/health/")
+async def health_check():
+    """Health check endpoint"""
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "upload_dir": os.path.exists(UPLOAD_DIR),
+        "static_dir": os.path.exists(STATIC_DIR)
+    }
+
+
